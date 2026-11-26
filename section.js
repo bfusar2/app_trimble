@@ -39,6 +39,7 @@ export function makeSectionPlane(point, normal, { mirror = false } = {}) {
  */
 export function sliceMesh(positions, indices, plane, scale, out) {
   const { point: p, normal: n, u, v } = plane;
+  const ox = plane.offset2d?.[0] || 0, oy = plane.offset2d?.[1] || 0;
   const nv = positions.length / 3;
   const d = new Float64Array(nv);
   let min = Infinity, max = -Infinity;
@@ -78,7 +79,7 @@ export function sliceMesh(positions, indices, plane, scale, out) {
     const x = positions[3 * i] + (positions[3 * j] - positions[3 * i]) * k;
     const y = positions[3 * i + 1] + (positions[3 * j + 1] - positions[3 * i + 1]) * k;
     const z = positions[3 * i + 2] + (positions[3 * j + 2] - positions[3 * i + 2]) * k;
-    pts.push(x * u[0] + y * u[1] + z * u[2], x * v[0] + y * v[1] + z * v[2]);
+    pts.push(x * u[0] + y * u[1] + z * u[2] + ox, x * v[0] + y * v[1] + z * v[2] + oy);
   }
 }
 

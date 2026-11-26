@@ -9,6 +9,7 @@
     import { hatch } from "../drawing.js";
     import { makeSectionPlane } from "../section.js";
     import { buildDxf } from "../dxf.js";
+    import { alignPlane } from "../align.js";
 
     const results = [];
     const check = (nome, ok) => results.push({ nome, ok: !!ok });
@@ -48,6 +49,18 @@
       check("Eixos respeitam saída em metros", metres.gridLines[0].points[1][0] === 5);
       const mirrored = cutModel(model, makeSectionPlane([0,0,1.5], [0,0,1], { mirror: true }), { grid: true });
       check("Eixos acompanham espelhamento do corte", mirrored.gridLines[0].points[1][0] === -5000);
+      const th = Math.PI / 2;
+      const movedCalib = {
+        s: 1, shift: [100, 200, 10],
+        toIfcPoint: p => [p[1] - 200, -(p[0] - 100), p[2] - 10],
+        toIfcDir: d => [d[1], -d[0], d[2]],
+      };
+      const movedPlane = alignPlane(makeSectionPlane([100, 200, 11.5], [0, 0, 1]), movedCalib);
+      const movedGrid = cutModel(model, movedPlane, { grid: true }).gridLines;
+      // Eixo N1 (0->5 m em X local) girado +90° vira (0->5 m em Y) somado ao deslocamento (100, 200) m.
+      check("Eixos acompanham rotação e deslocamento do alinhamento",
+        Math.abs(movedGrid[0].points[0][0] - 100000) < 1e-3 && Math.abs(movedGrid[0].points[0][1] - 200000) < 1e-3 &&
+        Math.abs(movedGrid[0].points[1][0] - 100000) < 1e-3 && Math.abs(movedGrid[0].points[1][1] - 205000) < 1e-3);
       const dxf = buildDxf(new Map([["EIXOS",cut.gridLines],["HACHURA",cut.hatchLines]]));
       check("DXF inclui texto, eixos e hachura com coordenadas finitas", dxf.includes("\r\nTEXT\r\n") &&
         dxf.includes("\r\nN1\r\n") && dxf.includes("\r\nHACHURA\r\n") && !/NaN|Infinity/.test(dxf));

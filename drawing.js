@@ -38,6 +38,7 @@ const xyz = a => [a[0],a[1],a[2] ?? 0];
 // IfcGridAxis tem curva própria e não precisa gerar uma malha triangulada.
 export function gridLines(model, plane, scale, filter) {
   const {api,modelID} = model;
+  const ox = plane.offset2d?.[0] || 0, oy = plane.offset2d?.[1] || 0;
   const read = ref => ref && api.GetLine(modelID,ref.value);
   const ids = name => api.GetLineIDsWithType(modelID,api.GetTypeCodeFromName(name));
   const grids = ids("IFCGRID"), lines = [];
@@ -56,7 +57,8 @@ export function gridLines(model, plane, scale, filter) {
       const f = read(p.RelativePlacement);
       const origin = xyz(values(read(f.Location).Coordinates));
       const z = unit(f.Axis ? xyz(values(read(f.Axis).DirectionRatios)) : [0,0,1]);
-      const ref = f.RefDirection ? xyz(values(read(f.RefDirection).DirectionRatios)) : [1,0,0];
+      let ref = f.RefDirection ? xyz(values(read(f.RefDirection).DirectionRatios)) : [1,0,0];
+      if (Math.hypot(...cross(z,ref)) < 1e-9) ref = Math.abs(z[0]) < .9 ? [1,0,0] : [0,1,0];
       const y = unit(cross(z,ref)), x = cross(y,z);
       frames.push({origin,x,y,z});
     }
@@ -64,7 +66,7 @@ export function gridLines(model, plane, scale, filter) {
       let p = xyz(coords);
       for (const {origin,x,y,z} of frames)
         p = origin.map((v,j) => v+x[j]*p[0]+y[j]*p[1]+z[j]*p[2]);
-      return [dot(p,plane.u)*scale*factor,dot(p,plane.v)*scale*factor];
+      return [(dot(p,plane.u)*factor + ox)*scale,(dot(p,plane.v)*factor + oy)*scale];
     }
     for (const axisRef of [...grid.UAxes,...grid.VAxes,...(grid.WAxes || [])]) {
       const axis = read(axisRef), curve = read(axis.AxisCurve);

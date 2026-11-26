@@ -11,7 +11,7 @@ const [
   { createModelSource, assertIfcSize },
   { makeSectionPlane },
   { buildDxfBlob },
-  { fitAlignment },
+  { fitAlignment, alignPlane },
   { expandIfcGuid, canonGuid },
   { buildTrimbleJob },
   { readMarkedPoints, markedPointLayers },
@@ -388,15 +388,6 @@ async function calibrate(modelId, ifcModel, signal) {
   return fitAlignment(pairs); // escala (potência de 10), rotação em Z e deslocamento
 }
 
-/** Converte o plano da tesoura (mm, coordenadas do visualizador) para o espaço do IFC (m). */
-function planeToIfc(plane, calib) {
-  const pmm = [plane.positionX, plane.positionY, plane.positionZ];
-  const normal = [plane.directionX, plane.directionY, plane.directionZ];
-  if (!calib) return { point: pmm.map((x) => x / 1000), normal };
-  const inViewerUnits = pmm.map((x) => (x * calib.s) / 1000); // mm -> unidade das caixas do visualizador
-  return { point: calib.toIfcPoint(inViewerUnits), normal: calib.toIfcDir(normal) };
-}
-
 // ---------------- gerar ----------------
 
 function withAbort(promise, signal) {
@@ -486,8 +477,12 @@ async function generate() {
       point: ["px", "py", "pz"].map(id => Number($(id).value) / 1000),
       normal: ["nx", "ny", "nz"].map(id => Number($(id).value)),
     };
-    const initialPlane = EMBEDDED ? planeToIfc(tcPlane, null) : manualPlane;
-    makeSectionPlane(initialPlane.point, initialPlane.normal);
+    const basePlane = EMBEDDED
+      ? { point: [tcPlane.positionX / 1000, tcPlane.positionY / 1000, tcPlane.positionZ / 1000],
+          normal: [tcPlane.directionX, tcPlane.directionY, tcPlane.directionZ] }
+      : manualPlane;
+    // Base 2D comum no espaço do visualizador (m): mantém modelos movidos/girados e pontos alinhados entre si.
+    const drawingPlane = makeSectionPlane(basePlane.point, basePlane.normal, { mirror: opts.mirror });
     const checked = [...document.querySelectorAll('#models input[type="checkbox"]:checked')].map(c => models[Number(c.value)]);
     const jobs = file
       ? [{ label: file.name, modelId: checked[0]?.id, getBuffer: async () => {
@@ -519,7 +514,6 @@ async function generate() {
     }
     log("Lote", { arquivos: jobs.length });
     const layers = new Map();
-    let pointFrame = null; // plano e alinhamento do 1º IFC processado, usados nos pontos marcados
     const skipped = [];
     let completed = 0;
     let total = 0, sectionTotal = 0, viewTotal = 0, unverified = false;
@@ -540,31 +534,27 @@ async function generate() {
         await run.session.open(buffer);
         buffer = null; // o ArrayBuffer foi transferido para o worker
         stage = "alinhamento";
-        let planeIfc = manualPlane;
         let calib = null;
-        if (EMBEDDED) {
-          if (job.modelId) {
-            try {
-              calib = await withAbort(calibrate(job.modelId, run.session, signal), signal);
-              log("Alinhamento", { escala: calib.s, rotacaoGraus: +calib.thetaDeg.toFixed(3),
-                erroMedio_m: +calib.residual.toFixed(3), objetosUsados: `${calib.n}/${calib.total}` });
-            } catch (err) {
-              if (signal.aborted || err.readerFailure) throw err;
-              unverified = true;
-              log("Sem alinhamento automático, usando coordenadas do IFC", String(err));
-            }
-            if (calib && calib.residual > MAX_ALIGN_ERROR_M) {
-              throw new Error(`Alinhamento não confiável (erro médio de ${(calib.residual * 100).toFixed(0)} cm). Confira as coordenadas no Log.`);
-            }
+        if (EMBEDDED && job.modelId) {
+          try {
+            calib = await withAbort(calibrate(job.modelId, run.session, signal), signal);
+            log("Alinhamento", { escala: calib.s, rotacaoGraus: +calib.thetaDeg.toFixed(3),
+              deslocamento_m: calib.shift.map((v) => +v.toFixed(3)),
+              erroMedio_m: +calib.residual.toFixed(3), objetosUsados: `${calib.n}/${calib.total}` });
+          } catch (err) {
+            if (signal.aborted || err.readerFailure) throw err;
+            unverified = true;
+            log("Sem alinhamento automático, usando coordenadas do IFC", String(err));
           }
-          planeIfc = planeToIfc(tcPlane, calib);
+          if (calib && calib.residual > MAX_ALIGN_ERROR_M) {
+            throw new Error(`Alinhamento não confiável (erro médio de ${(calib.residual * 100).toFixed(0)} cm). Confira as coordenadas no Log.`);
+          }
         }
         signal.throwIfAborted();
         stage = "corte e projeção";
         progress(`[${index + 1}/${jobs.length}] Gerando corte de ${job.label}…`);
-        const plane = makeSectionPlane(planeIfc.point, planeIfc.normal, { mirror: opts.mirror });
+        const plane = EMBEDDED ? alignPlane(drawingPlane, calib) : drawingPlane;
         result = await run.session.cut(plane, { ...opts, scale, filterGuids: job.filterGuids || null });
-        pointFrame ??= { plane, calib, label: job.label };
       } catch (err) {
         if (signal.aborted) throw err;
         const reason = /aborted|memory|out of bounds|unreachable|WebAssembly/i.test(err?.message || "")
@@ -608,23 +598,22 @@ async function generate() {
         : "O plano não cortou nenhum elemento. Confira a posição da tesoura.");
     }
     let pointCount = 0, pointsFailed = false;
-    if (includePoints && pointFrame && !API.markup?.getSinglePointMarkups) {
+    if (includePoints && !API.markup?.getSinglePointMarkups) {
       log("Pontos marcados: esta versão do Trimble Connect não oferece as marcações pela API.");
-    } else if (includePoints && pointFrame) {
+    } else if (includePoints) {
       stage = "pontos marcados";
       try {
         const marked = await withAbort(readMarkedPoints(API, project?.id), signal);
         if (marked.length) {
-          // Mesmo caminho do plano da tesoura: visualizador (m) -> unidade das caixas -> IFC (m).
-          const { plane, calib } = pointFrame;
-          const toIfc = calib ? p => calib.toIfcPoint(p.map(v => v * calib.s)) : p => p;
-          for (const [name, lines] of markedPointLayers(marked, { plane, toIfc, scale })) layers.set(name, lines);
+          // Os pontos já vêm em metros no espaço do visualizador — mesmo referencial do drawingPlane.
+          for (const [name, lines] of markedPointLayers(marked, { plane: drawingPlane, scale })) layers.set(name, lines);
           pointCount = marked.length;
           log("Pontos marcados no DXF", {
-            referencia: pointFrame.label, alinhado: !!calib,
+            alinhado: !unverified,
             pontos: marked.map(p => {
-              const w = toIfc([p.x, p.y, p.z]);
-              const d = (w[0] - plane.point[0]) * plane.normal[0] + (w[1] - plane.point[1]) * plane.normal[1] + (w[2] - plane.point[2]) * plane.normal[2];
+              const d = (p.x - drawingPlane.point[0]) * drawingPlane.normal[0] +
+                (p.y - drawingPlane.point[1]) * drawingPlane.normal[1] +
+                (p.z - drawingPlane.point[2]) * drawingPlane.normal[2];
               return { nome: p.name, m: [p.x, p.y, p.z], distanciaDoPlano_m: +d.toFixed(3) };
             }),
           });

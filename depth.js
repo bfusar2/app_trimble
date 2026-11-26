@@ -22,6 +22,9 @@ export function projectMeshDepth(positions, indices, plane, { depth = 0, directi
   for (const key of ["point", "normal", "u", "v"])
     if (!plane?.[key] || plane[key].length !== 3 || !plane[key].every(Number.isFinite))
       throw new Error("Plano da vista inválido.");
+  if (plane.offset2d != null && (plane.offset2d.length !== 2 || !plane.offset2d.every(Number.isFinite)))
+    throw new Error("Plano da vista inválido.");
+  const ox = plane.offset2d?.[0] || 0, oy = plane.offset2d?.[1] || 0;
   if (Math.abs(Math.hypot(...plane.normal) - 1) > 1e-6) throw new Error("Normal da vista deve ser unitária.");
   if (!depth) return 0;
   if (positions.length % 3 || indices.length % 3) throw new Error("Malha da vista inválida.");
@@ -162,8 +165,8 @@ export function projectMeshDepth(positions, indices, plane, { depth = 0, directi
       else merged.push([...interval]);
     }
     for (const [a, b] of merged) {
-      out.push((line.a[0] + line.ux * a) * scale, (line.a[1] + line.uy * a) * scale,
-        (line.a[0] + line.ux * b) * scale, (line.a[1] + line.uy * b) * scale);
+      out.push((line.a[0] + line.ux * a + ox) * scale, (line.a[1] + line.uy * a + oy) * scale,
+        (line.a[0] + line.ux * b + ox) * scale, (line.a[1] + line.uy * b + oy) * scale);
       count++;
     }
   }

@@ -48,9 +48,9 @@ Com **Incluir pontos marcados** (ligado por padrão), os pontos de **Medir → P
   aberto na mesma aba; os demais pontos recebem P1, P2… na ordem de criação;
 - camada `PONTOS_COORD`: as coordenadas do Trimble em metros (`X 734810,410  Y 7527201,640  Z 445,950`).
 
-Os pontos usam o mesmo alinhamento do plano da tesoura (o do 1º IFC processado) e são projetados
-no plano do corte: todos entram, mesmo fora da faixa de profundidade. O **Log** mostra a distância
-de cada ponto ao plano. Os pontos ainda não entram no **Corte DXF Local**.
+Os pontos usam a mesma projeção 2D comum do visualizador usada pelos IFCs alinhados e são
+projetados no plano do corte: todos entram, mesmo fora da faixa de profundidade. O **Log** mostra
+a distância de cada ponto ao plano. Os pontos ainda não entram no **Corte DXF Local**.
 
 ### Por que DXF e não DWG?
 DWG é um formato fechado da Autodesk e não existe gerador gratuito que rode no navegador.
@@ -87,12 +87,17 @@ incluir o mesmo elemento; o total conta cada elemento uma vez por modelo.
 |---|---|
 | `index.html`, `style.css`, `icon.svg` | Tela da extensão |
 | `app.js` | Integração com o Trimble Connect (plano, modelos, token, download) |
-| `ifc.js` | Leitura do IFC e corte da geometria |
+| `align.js` | Alinhamento IFC × visualizador (escala, rotação em Z e deslocamento X/Y/Z) |
+| `guid.js` | Conversão e normalização de GUIDs IFC ↔ UUID |
+| `ifc.js`, `ifc-client.js`, `ifc-worker.js` | Leitura do IFC em Web Worker descartável e corte da geometria |
+| `model-source.js` | Reaproveitamento do IFC do host, validação de tamanho e cache LRU de 64 MB |
 | `section.js` | Matemática do corte e montagem das polilinhas |
 | `depth.js` | Projeção de arestas e contornos na faixa de profundidade |
+| `drawing.js` | Hachuras a 45° e eixos IFC (`IfcGrid`) |
 | `dxf.js` | Gerador do arquivo DXF |
+| `trimble-job.js` | Exportação da configuração do corte para o Corte DXF Local |
 | `manifest.json` | Registro da extensão no Trimble Connect |
-| `test/` | IFC de teste e página que roda o corte sem o Trimble |
+| `test/` | IFC de teste e páginas que rodam os testes sem o Trimble |
 
 ## Publicar (GitHub Pages)
 
@@ -120,9 +125,16 @@ Com o servidor local rodando, abra no navegador:
 
 ## Alinhamento
 
-O app só exporta se o erro médio do alinhamento ficar abaixo de 10 cm. Se o alinhamento
-automático não for possível (objetos não encontrados no visualizador), o corte usa as
-coordenadas do próprio IFC e avisa no final para conferir no CAD.
+O app compara caixas envolventes dos mesmos objetos no IFC e no Visualizador 3D para detectar
+unidade (potência de 10), rotação em torno de Z e deslocamento (X, Y, Z) — incluindo ajustes
+feitos em **Posição de modelo** no Trimble Connect. Todos os IFCs alinhados, os eixos e os pontos
+marcados são projetados no **mesmo referencial 2D do visualizador**, garantindo que modelos
+movidos/girados saiam na posição e no ângulo corretos no DXF.
+
+O app só aceita o alinhamento se o erro mediano ficar abaixo de 10 cm. Se o alinhamento
+automático não for possível (objetos não encontrados no visualizador ou menos de 3 referências
+com separação horizontal), o corte usa as coordenadas do próprio IFC e avisa no final para
+conferir no CAD.
 
 ## Registrar no Trimble Connect
 
@@ -141,6 +153,6 @@ Precisa de um servidor local, por exemplo: `python -m http.server 8080` e abrir
 
 ## Se algo der errado
 
-- Abra **Log** no rodapé do painel. Ele mostra o alinhamento calculado (escala, deslocamento, erro).
+- Abra **Log** no rodapé do painel. Ele mostra o alinhamento calculado (escala, rotação em Z, deslocamento em metros e erro).
 - Se o download do modelo falhar, use **Carregar IFC do computador** no painel: o arquivo é alinhado com o modelo aberto.
-- Se o corte sair deslocado, o modelo pode estar girado no Trimble (o alinhamento só corrige escala e deslocamento).
+- Se um modelo tiver inclinação nos eixos X ou Y em **Posição de modelo** (fora do plano horizontal) ou escala diferente de potência de 10, o alinhamento automático não cobre essa rotação 3D; confira no Log.

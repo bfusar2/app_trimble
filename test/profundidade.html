@@ -9,6 +9,7 @@
   <script type="module">
     import { projectMeshDepth } from "../depth.js";
     import { makeSectionPlane } from "../section.js";
+    import { fitAlignment, alignPlane } from "../align.js";
 
     const results = [];
     const check = (nome, cond, detalhe = "") => results.push({ nome, ok: !!cond, detalhe });
@@ -123,6 +124,28 @@
     const overlapA=run(box([0,0,-1],[2,3,-0.5]));
     const overlapB=run(box([0.5,0.5,-2],[1.5,2.5,-1.5]));
     check("Vista mantém linhas de objetos sobrepostos (sem ocultação)",overlapA.count===4 && overlapB.count===4);
+
+    // Vista em profundidade com modelo movido e girado (base comum via alignPlane)
+    {
+      const th = (29.97 * Math.PI) / 180, c = Math.cos(th), sn = Math.sin(th);
+      const shift = [734633.05, 7527579.18, 425.7];
+      const xform = ([x, y, z]) => [c * x - sn * y + shift[0], sn * x + c * y + shift[1], z + shift[2]];
+      const refs = [[0,0,0],[10,0,0],[0,10,0],[10,10,4]].map(([x,y,z]) => ({ min:[x,y,z], max:[x+1,y+1,z+1] }));
+      const calib = fitAlignment(refs.map((b) => {
+        const cs = [];
+        for (const x of [b.min[0],b.max[0]]) for (const y of [b.min[1],b.max[1]]) for (const z of [b.min[2],b.max[2]]) cs.push(xform([x,y,z]));
+        return { ifc: b, v: { min:[0,1,2].map(k=>Math.min(...cs.map(p=>p[k]))), max:[0,1,2].map(k=>Math.max(...cs.map(p=>p[k]))) } };
+      }));
+      const localBox = box([0,0,-2],[2,3,-1]);
+      const worldPos = new Float64Array(localBox.positions.length);
+      for (let i = 0; i < localBox.positions.length; i += 3) worldPos.set(xform(localBox.positions.slice(i, i + 3)), i);
+      const vp = makeSectionPlane(shift, [0,0,1]);
+      const a = run(localBox, { depth: 3, scale: 1 }, alignPlane(vp, calib));
+      const b = run({ positions: worldPos, indices: localBox.indices }, { depth: 3, scale: 1 }, vp);
+      check("Vista com alignPlane coincide com malha movida/girada (29,97° + UTM)",
+        a.count === b.count && near(perimeter(a.out), perimeter(b.out), 1e-4) &&
+        bounds(a.out).every((v, i) => near(v, bounds(b.out)[i], 1e-3)));
+    }
 
     const ul=document.getElementById("out");
     for(const r of results){const li=document.createElement("li");li.className=r.ok?"ok":"falha";li.textContent=`${r.ok?"OK":"FALHA"} — ${r.nome}${r.detalhe?" — "+r.detalhe:""}`;ul.append(li);}

@@ -1,6 +1,8 @@
 // Exporta somente configuração e referências; nunca inclui IFC, URLs ou tokens.
-import { makeSectionPlane } from "./section.js";
-import { canonGuid } from "./guid.js";
+const V = new URL(import.meta.url).search;
+const [{ makeSectionPlane }, { canonGuid }] = await Promise.all([
+  import(`./section.js${V}`), import(`./guid.js${V}`),
+]);
 
 const REFERENCE_LIMIT = 40;
 const TIMEOUT_MS = 15000;

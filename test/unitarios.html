@@ -8,6 +8,7 @@
   <script type="module">
     import { expandIfcGuid, compressIfcGuid, canonGuid } from "../guid.js";
     import { makeSectionPlane, sliceMesh, chainSegments } from "../section.js";
+    import { fitAlignment, alignPlane } from "../align.js";
 
     const results = [];
     const check = (nome, cond, detalhe = "") => results.push({ nome, ok: !!cond, detalhe });
@@ -157,6 +158,39 @@
         if (chainCoverage(segs) < coverage(segs) - 1e-6) perdas++;
       }
       check("400 conjuntos aleatórios de linhas sobrepostas: nenhum perde trecho", perdas === 0, `${perdas} com perda`);
+    }
+
+    // ---------- Alinhamento na base comum do visualizador (rotação + deslocamento) ----------
+    {
+      const th = (29.97 * Math.PI) / 180, c = Math.cos(th), sn = Math.sin(th);
+      const shift = [734633.05, 7527579.18, 425.7];
+      const xform = ([x, y, z]) => [c * x - sn * y + shift[0], sn * x + c * y + shift[1], z + shift[2]];
+      const boxes = [[0, 0, 0], [10, 0, 0], [0, 10, 0], [10, 10, 4]].map(([x, y, z]) => ({
+        min: [x, y, z], max: [x + 1, y + 1, z + 1],
+      }));
+      const calib = fitAlignment(boxes.map((b) => {
+        const corners = [];
+        for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]])
+          corners.push(xform([x, y, z]));
+        return { ifc: b, v: { min: [0, 1, 2].map((k) => Math.min(...corners.map((p) => p[k]))), max: [0, 1, 2].map((k) => Math.max(...corners.map((p) => p[k]))) } };
+      }));
+      // Cubo local [0..2, 0..1, 0..4] cortado em planta e em corte vertical no espaço do visualizador
+      const localVerts = new Float64Array([0,0,0, 2,0,0, 2,1,0, 0,1,0, 0,0,4, 2,0,4, 2,1,4, 0,1,4]);
+      const worldVerts = new Float64Array(localVerts.length);
+      for (let i = 0; i < localVerts.length; i += 3) worldVerts.set(xform(localVerts.slice(i, i + 3)), i);
+      const idx = new Uint32Array([0,1,5, 0,5,4, 1,2,6, 1,6,5, 2,3,7, 2,7,6, 3,0,4, 3,4,7]);
+      for (const [label, vp] of [
+        ["planta", makeSectionPlane([shift[0], shift[1], shift[2] + 2], [0, 0, 1])],
+        ["corte vertical", makeSectionPlane(xform([1, 0.5, 2]), [0, 1, 0])],
+        ["espelhado", makeSectionPlane([shift[0], shift[1], shift[2] + 2], [0, 0, 1], { mirror: true })],
+      ]) {
+        const outAligned = [], outWorld = [];
+        sliceMesh(localVerts, idx, alignPlane(vp, calib), 1000, outAligned);
+        sliceMesh(worldVerts, idx, vp, 1000, outWorld);
+        const maxDiff = outAligned.length === outWorld.length
+          ? Math.max(...outAligned.map((v, i) => Math.abs(v - outWorld[i]))) : Infinity;
+        check(`alignPlane + sliceMesh coincide com malha movida/girada (${label})`, maxDiff < 1e-4, `maxDiff=${maxDiff}`);
+      }
     }
 
     // ---------- mostra ----------

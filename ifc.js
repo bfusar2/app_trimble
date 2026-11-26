@@ -132,35 +132,41 @@ export function sampleBoxes(model, limit = 40) {
   const candidates = model.productIds();
   const guids = new Map();
   // Não triangula candidatos sem representação própria para obter amostras.
+  // Distribui a leitura pela lista (passo fixo) para cobrir toda a extensão do modelo.
   // Cada chamada recebe um único ID: uma falha WASM identifica a peça exata.
-  for (const id of candidates) {
-    if (boxes.size >= limit) break;
-    const context = { expressID: id, type: null, guid: null };
-    try {
-      const code = model.api.GetLineType(model.modelID, id);
-      context.type = model.typeOf(id);
-      if (!model.api.IsIfcElement(code) || SKIP_TYPES.has(context.type)) continue;
-      const line = model.api.GetLine(model.modelID, id);
-      context.guid = line?.GlobalId?.value || null;
-      if (!context.guid || !line?.Representation?.value) continue;
-      guids.set(id, context.guid);
-      forEachMesh(model, ({ expressID, positions }) => {
-        if (!positions.length) return;
-        if (!boxes.has(expressID)) {
-          boxes.set(expressID, { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
-        }
-        const b = boxes.get(expressID);
-        for (let i = 0; i < positions.length; i += 3)
-          for (let a = 0; a < 3; a++) {
-            const v = positions[i + a];
-            if (v < b.min[a]) b.min[a] = v;
-            if (v > b.max[a]) b.max[a] = v;
+  const total = candidates.length;
+  const step = total > limit ? Math.max(1, Math.floor(total / limit)) : 1;
+  outer: for (let offset = 0; offset < step; offset++) {
+    for (let idx = offset; idx < total; idx += step) {
+      if (boxes.size >= limit) break outer;
+      const id = candidates[idx];
+      const context = { expressID: id, type: null, guid: null };
+      try {
+        const code = model.api.GetLineType(model.modelID, id);
+        context.type = model.typeOf(id);
+        if (!model.api.IsIfcElement(code) || SKIP_TYPES.has(context.type)) continue;
+        const line = model.api.GetLine(model.modelID, id);
+        context.guid = line?.GlobalId?.value || null;
+        if (!context.guid || !line?.Representation?.value) continue;
+        guids.set(id, context.guid);
+        forEachMesh(model, ({ expressID, positions }) => {
+          if (!positions.length) return;
+          if (!boxes.has(expressID)) {
+            boxes.set(expressID, { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] });
           }
-      }, [id]);
-    } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      error.ifcContext = context;
-      throw error;
+          const b = boxes.get(expressID);
+          for (let i = 0; i < positions.length; i += 3)
+            for (let a = 0; a < 3; a++) {
+              const v = positions[i + a];
+              if (v < b.min[a]) b.min[a] = v;
+              if (v > b.max[a]) b.max[a] = v;
+            }
+        }, [id]);
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        error.ifcContext = context;
+        throw error;
+      }
     }
   }
   return [...boxes].map(([expressID, b]) => ({ guid: guids.get(expressID), ...b }));

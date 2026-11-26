@@ -12,14 +12,18 @@ function show() {
   document.getElementById("out").textContent = results.map(r => `${r.ok ? "OK" : "FALHA"} — ${r.nome}${r.ok || !r.detalhe ? "" : " · " + r.detalhe}`).join("\n");
 }
 
-// Caixas reais do IFC de teste; o "visualizador" as mostra deslocadas de T (m), como num modelo georreferenciado.
+// Caixas reais do IFC de teste; o "visualizador" as mostra deslocadas de T (m) e opcionalmente giradas em Z.
 const buffer = await (await fetch("teste.ifc")).arrayBuffer();
 const boxes = new Map(sampleBoxes(await openIfc(buffer.slice(0)), 40).map(b => [canonGuid(b.guid), b]));
-const T = [1000, 2000, 0];
+let T = [1000, 2000, 0], angleDeg = 0;
+const xform = p => {
+  const th = (angleDeg * Math.PI) / 180, c = Math.cos(th), s = Math.sin(th);
+  return [c * p[0] - s * p[1] + T[0], s * p[0] + c * p[1] + T[1], p[2] + T[2]];
+};
 const mm = (x, y, z) => ({ positionX: x * 1000, positionY: y * 1000, positionZ: z * 1000 });
-let aligned = true, markupError = false, requested = [];
+let aligned = true, markupError = false, requested = [], planeZ = 1.5;
 let markups = [
-  { id: 3, start: mm(1001.5, 2002.25, 1.5) }, // IFC (1,5; 2,25; 1,5): no plano
+  { id: 3, start: mm(1001.5, 2002.25, 1.5) }, // IFC (1,5; 2,25; 1,5) + T: no plano
   { id: 4, start: mm(1001, 2001, 0.5) },      // 1 m abaixo do plano
 ];
 window.fakeAPI = {
@@ -28,12 +32,14 @@ window.fakeAPI = {
   markup: { getSinglePointMarkups: async () => { if (markupError) throw new Error("falha simulada"); return markups; } },
   viewer: {
     getModels: async () => [{ id: "a", name: "a.ifc", versionId: "1" }],
-    getSectionPlanes: async () => [{ id: "plane", positionX: 0, positionY: 0, positionZ: 1500, directionX: 0, directionY: 0, directionZ: 1 }],
+    getSectionPlanes: async () => [{ id: "plane", positionX: T[0] * 1000, positionY: T[1] * 1000, positionZ: planeZ * 1000, directionX: 0, directionY: 0, directionZ: 1 }],
     getLoadedModel: async id => ({ id, versionId: "1", blob: new Blob([buffer]) }),
     convertToObjectRuntimeIds: async (id, guids) => { requested = guids; return guids.map((g, i) => (boxes.has(canonGuid(g)) ? i + 1 : null)); },
     getObjectBoundingBoxes: async (id, rids) => !aligned ? [] : rids.map(r => {
       const b = boxes.get(canonGuid(requested[r - 1]));
-      return { id: r, boundingBox: { min: b.min.map((v, k) => v + T[k]), max: b.max.map((v, k) => v + T[k]) } };
+      const corners = [];
+      for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) corners.push(xform([x, y, z]));
+      return { id: r, boundingBox: { min: [0, 1, 2].map(k => Math.min(...corners.map(p => p[k]))), max: [0, 1, 2].map(k => Math.max(...corners.map(p => p[k]))) } };
     }),
     getSelection: async () => [],
   },
@@ -92,9 +98,11 @@ try {
 
   let ents = await generate();
   const pts = ents.filter(e => e.type === "POINT" && e.layer === "PONTOS");
+  const wallVerts = ents.filter(e => e.type === "VERTEX" && e.layer === "IFCWALL");
   check("Alinhado: progresso informa os 2 pontos", progress().includes("2 ponto(s) marcado(s) na camada PONTOS"), progress());
-  check("Alinhado: ponto volta ao espaço do IFC (1500; 2250 mm)", pts.length === 2 && near(pts[0].x, 1500) && near(pts[0].y, 2250), JSON.stringify(pts));
-  check("Alinhado: ponto abaixo do plano também entra, projetado", near(pts[1].x, 1000) && near(pts[1].y, 1000), JSON.stringify(pts[1]));
+  check("Alinhado: ponto fica no referencial do Trimble (1001500; 2002250 mm)", pts.length === 2 && near(pts[0].x, 1001500) && near(pts[0].y, 2002250), JSON.stringify(pts));
+  check("Alinhado: geometria do IFC desloca junto para o referencial do Trimble", wallVerts.length > 0 && wallVerts.every(v => v.x >= 999900 && v.x <= 1005100 && v.y >= 1999900 && v.y <= 2005100), JSON.stringify(wallVerts.slice(0, 4)));
+  check("Alinhado: ponto abaixo do plano também entra, projetado", near(pts[1].x, 1001000) && near(pts[1].y, 2001000), JSON.stringify(pts[1]));
   const texts = ents.filter(e => e.type === "TEXT").map(e => `${e.layer}:${e.text}`);
   check("Nome e descrição do Coordenadas CSV", texts.includes("PONTOS:Pilar C8 - topo"), texts.join(" | "));
   check("Ponto sem nome salvo recebe P1", texts.includes("PONTOS:P1"), texts.join(" | "));
@@ -103,12 +111,33 @@ try {
     ents.filter(e => e.type === "LINE" && e.layer === "PONTOS").length === 4);
   check("Corte do IFC continua no DXF", ents.some(e => e.layer && !e.layer.startsWith("PONTOS") && e.layer !== "EIXOS"));
   const log = doc.getElementById("log").textContent;
-  check("Log registra alinhamento e distância ao plano", log.includes('"alinhado":true') && log.includes('"distanciaDoPlano_m":-1'), log.slice(0, 400));
+  check("Log registra alinhamento, deslocamento e distância ao plano", log.includes('"alinhado":true') && log.includes('"deslocamento_m":[1000,2000,0]') && log.includes('"distanciaDoPlano_m":-1'), log.slice(0, 500));
+
+  // Cenário real de "Posição de modelo": UTM + elevação + rotação Z de 29,97°
+  T = [734633.05, 7527579.18, 425.7]; angleDeg = 29.97; planeZ = 425.7 + 1.5;
+  const pRot = xform([1.5, 2.25, 1.5]);
+  markups = [{ id: 3, start: mm(pRot[0], pRot[1], pRot[2]) }];
+  doc.getElementById("btn-refresh").click();
+  await until(() => doc.getElementById("planes").textContent.includes("427200"));
+  ents = await generate();
+  const rotPt = ents.find(e => e.type === "POINT" && e.layer === "PONTOS");
+  const rotWall = ents.filter(e => e.type === "VERTEX" && e.layer === "IFCWALL");
+  const expectedCorners = [[0, 0, 1.5], [5, 0, 1.5], [5, 5, 1.5], [0, 5, 1.5]].map(xform);
+  const minX = Math.min(...expectedCorners.map(c => c[0])) * 1000 - 50, maxX = Math.max(...expectedCorners.map(c => c[0])) * 1000 + 50;
+  const minY = Math.min(...expectedCorners.map(c => c[1])) * 1000 - 50, maxY = Math.max(...expectedCorners.map(c => c[1])) * 1000 + 50;
+  check("Movido + girado 29,97°: IFC e ponto coincidem no espaço UTM do Trimble",
+    rotWall.length > 0 && rotWall.every(v => v.x >= minX && v.x <= maxX && v.y >= minY && v.y <= maxY) &&
+    near(rotPt.x, pRot[0] * 1000, 1) && near(rotPt.y, pRot[1] * 1000, 1),
+    JSON.stringify({ rotPt, sampleWall: rotWall[0], minX, maxX, minY, maxY }));
+  T = [1000, 2000, 0]; angleDeg = 0; planeZ = 1.5;
+  markups = [{ id: 3, start: mm(1001.5, 2002.25, 1.5) }, { id: 4, start: mm(1001, 2001, 0.5) }];
+  doc.getElementById("btn-refresh").click();
+  await until(() => doc.getElementById("planes").textContent.includes("1500"));
 
   doc.getElementById("opt-units").value = "m";
   ents = await generate();
   const inMeters = ents.find(e => e.type === "POINT");
-  check("DXF em metros: ponto em (1,5; 2,25) e texto proporcional", near(inMeters.x, 1.5, 1e-6) && near(inMeters.y, 2.25, 1e-6) &&
+  check("DXF em metros: ponto em (1001,5; 2002,25) e texto proporcional", near(inMeters.x, 1001.5, 1e-4) && near(inMeters.y, 2002.25, 1e-4) &&
     near(ents.find(e => e.text === "P1").h, 0.2, 1e-6), JSON.stringify(inMeters));
   doc.getElementById("opt-units").value = "mm";
 
