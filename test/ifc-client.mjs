@@ -13,8 +13,12 @@ globalThis.Worker = class {
   terminate() { this.terminations++; }
 };
 
-const session = createIfcSession();
+const progressEvents = [];
+const session = createIfcSession({ onProgress: info => progressEvents.push(info) });
 const pending = session.sampleBoxes(40);
+worker.onmessage({ data: { type: "progress", phase: "sample", done: 5, total: 40 } });
+assert.equal(progressEvents.length, 1);
+assert.equal(progressEvents[0].phase, "sample");
 const context = { expressID: 17451367, type: "IFCBUILDINGELEMENTPROXY", guid: "test" };
 worker.onmessage({ data: { id: worker.message.id,
   error: { message: "Aborted()", stack: "reader stack", ifcContext: context },

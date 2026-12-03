@@ -8,9 +8,10 @@
 const V = new URL(import.meta.url).search;
 const [
   { createIfcSession },
-  { createModelSource, assertIfcSize },
+  { createModelSource, assertIfcSize, WARN_IFC_BYTES },
   { makeSectionPlane },
-  { buildDxfBlob },
+  { computeSectionCamera, cloneCamera },
+  { buildDxfBlobAsync, countLayerItems },
   { fitAlignment, alignPlane },
   { expandIfcGuid, canonGuid },
   { buildTrimbleJob },
@@ -19,6 +20,7 @@ const [
   import(`./ifc-client.js${V}`),
   import(`./model-source.js${V}`),
   import(`./section.js${V}`),
+  import(`./camera.js${V}`),
   import(`./dxf.js${V}`),
   import(`./align.js${V}`),
   import(`./guid.js${V}`),
@@ -41,6 +43,8 @@ let models = [];
 let generation = null;
 let downloadUrl = null;
 let logDownloadUrl = null;
+let savedCamera = null;
+let viewAlignment = null;
 const modelChoices = new Map();
 const source = createModelSource({
   getLoadedModel: id => API.viewer.getLoadedModel(id),
@@ -65,10 +69,17 @@ function setStatus(text, kind = "") {
   $("status").className = "badge " + kind;
 }
 
-function progress(text) {
+function setProgressText(text) {
   $("progress").textContent = text;
+}
+
+function progress(text) {
+  setProgressText(text);
   log(text);
 }
+
+const isMemoryOrReaderLimitError = (msg) =>
+  /aborted|memory|out of bounds|unreachable|WebAssembly|Map maximum size exceeded|Invalid array length|Invalid string length|Array buffer allocation failed|allocation failed|interrompido pelo navegador/i.test(msg || "");
 
 const nextFrame = () => new Promise((r) => setTimeout(r, 30)); // deixa a tela atualizar
 const vec = (p) => (Array.isArray(p) ? p : [p.x, p.y, p.z]);
@@ -104,12 +115,20 @@ async function init() {
     setStatus("Modo local", "warn");
     $("manual-plane").hidden = false;
     $("btn-refresh").hidden = true;
+    $("btn-align-view").hidden = true;
+    $("btn-flip-view").hidden = true;
+    $("btn-restore-view").hidden = true;
     $("local-processing").hidden = true;
     $("points-option").hidden = true; // sem Trimble não há pontos marcados
     $("planes").innerHTML = '<p class="hint">Fora do Trimble Connect: informe o plano abaixo.</p>';
     renderModels();
     return;
   }
+
+  $("btn-align-view").hidden = false;
+  $("btn-align-view").onclick = () => alignViewToSection(false).catch(onError);
+  $("btn-flip-view").onclick = () => alignViewToSection(true).catch(onError);
+  $("btn-restore-view").onclick = () => restorePreviousView().catch(onError);
 
   try {
     API = await window.TrimbleConnectWorkspace.connect(window.parent, onEvent, 30000);
@@ -130,6 +149,7 @@ async function init() {
 }
 
 function onEvent(event, args) {
+  if (/section/i.test(String(event))) log("Evento de tesoura recebido", { event });
   if (event === "extension.accessToken") onToken(args?.data);
   else if (event === "viewer.onModelStateChanged") refresh();
   else if (event === "viewer.onSectionPlanesChanged") refresh();
@@ -171,6 +191,9 @@ function renderPlanes() {
   const selectedExists = planes.some((plane, i) => String(plane.id ?? i) === selected);
   const box = $("planes");
   if (!planes.length) {
+    $("btn-align-view").disabled = true;
+    $("btn-flip-view").hidden = true;
+    viewAlignment = null;
     box.innerHTML =
       '<p class="hint">Nenhum plano de corte. Use a <strong>tesoura</strong> do visualizador ' +
       "(Plano de corte) e clique em <em>Atualizar planos</em>.</p>";
@@ -184,9 +207,64 @@ function renderPlanes() {
     const input = label.querySelector("input");
     input.dataset.planeId = String(p.id ?? i);
     input.checked = selectedExists ? String(p.id ?? i) === selected : i === planes.length - 1;
+    input.onchange = () => {
+      viewAlignment = null;
+      $("btn-flip-view").hidden = true;
+    };
     label.append(describePlane(p));
     box.append(label);
   });
+  if (EMBEDDED) $("btn-align-view").disabled = false;
+}
+
+async function alignViewToSection(toggleFlip) {
+  if (!API) return;
+  const checked = document.querySelector('input[name="plane"]:checked');
+  const idx = Number(checked?.value);
+  const tcPlane = planes[idx];
+  if (!tcPlane) throw new Error("Crie um plano de corte com a tesoura e clique em Atualizar planos.");
+  if (!API.viewer?.getCamera || !API.viewer?.setCamera) {
+    throw new Error("Esta versão do visualizador não disponibiliza o controle de câmera pela API.");
+  }
+  const before = await API.viewer.getCamera();
+  log("Câmera antes de alinhar", before);
+  if (!savedCamera) savedCamera = cloneCamera(before);
+
+  const planeId = checked.dataset.planeId;
+  const flip = toggleFlip && viewAlignment?.planeId === planeId ? !viewAlignment.flip : false;
+  const anchor = toggleFlip && viewAlignment?.planeId === planeId ? viewAlignment : null;
+  const { camera, meta } = computeSectionCamera(tcPlane, before, { flip, anchor });
+
+  log("Aplicando câmera ortogonal", { camera, lado: flip ? "invertido (+normal)" : "padrão (-normal)" });
+  await API.viewer.setCamera(camera, { animationTime: 300 });
+  try {
+    const after = await API.viewer.getCamera();
+    log("Câmera após alinhar", after);
+  } catch (err) {
+    log("Leitura de câmera após alinhar falhou", String(err));
+  }
+
+  viewAlignment = { planeId, flip, target: meta.target, distance: meta.distance, orthoSize: meta.orthoSize };
+  $("btn-flip-view").hidden = false;
+  $("btn-restore-view").hidden = false;
+  progress(`Vista alinhada em projeção ortogonal (${flip ? "lado invertido" : "sentido da profundidade padrão"}).`);
+}
+
+async function restorePreviousView() {
+  if (!API || !savedCamera) return;
+  await API.viewer.setCamera(savedCamera, { animationTime: 300 });
+  log("Vista anterior restaurada", savedCamera);
+  try {
+    const after = await API.viewer.getCamera();
+    log("Câmera após restaurar vista", after);
+  } catch (err) {
+    log("Leitura de câmera após restaurar falhou", String(err));
+  }
+  savedCamera = null;
+  viewAlignment = null;
+  $("btn-flip-view").hidden = true;
+  $("btn-restore-view").hidden = true;
+  progress("Vista anterior restaurada.");
 }
 
 function renderModels() {
@@ -522,18 +600,52 @@ async function generate() {
       currentFile = job.label;
       stage = job.selectionError ? "seleção de objetos" : "obtenção do IFC";
       let result;
+      const timings = {};
       try {
         if (job.selectionError) throw job.selectionError;
+        const tFetch = performance.now();
         progress(`[${index + 1}/${jobs.length}] Obtendo ${job.label}…`);
         let { buffer, source: origin } = await withAbort(job.getBuffer(), signal);
+        timings.obtencaoMs = Math.round(performance.now() - tFetch);
         signal.throwIfAborted();
-        log("Origem do IFC", { arquivo: job.label, origem: origin, MB: +(buffer.byteLength / 1e6).toFixed(1) });
+        const fileSize = buffer.byteLength;
+        const mb = (fileSize / 1e6).toFixed(1);
+        log("Origem do IFC", { arquivo: job.label, origem: origin, MB: +mb, obtencaoMs: timings.obtencaoMs });
+        const heavyWarning = fileSize >= WARN_IFC_BYTES;
+        if (heavyWarning) {
+          log("IFC grande no navegador", {
+            arquivo: job.label,
+            MB: +mb,
+            dica: "Para arquivos muito pesados, você pode usar profundidade 0, desativar hachura ou exportar para o Corte DXF Local.",
+          });
+        }
+
+        let cutStart = performance.now();
+        const formatProgress = (info) => {
+          const sec = Math.round((performance.now() - cutStart) / 1000);
+          const prefix = `[${index + 1}/${jobs.length}] ${job.label}`;
+          if (info.phase === "sample") {
+            setProgressText(`${prefix} — amostrando referências (${info.done}/${info.total}, ${sec}s)…`);
+          } else if (info.phase === "cut") {
+            setProgressText(`${prefix} — processando malhas (${info.meshes} malhas, ${info.elements} elementos, ${sec}s)…`);
+          } else if (info.phase === "hatch") {
+            setProgressText(`${prefix} — gerando hachura (${info.pieces} peças, ${sec}s)…`);
+          } else if (info.phase === "chain") {
+            setProgressText(`${prefix} — montando polilinhas (${info.types} camada(s), ${sec}s)…`);
+          }
+        };
+
         stage = "leitura do IFC";
-        progress(`[${index + 1}/${jobs.length}] Lendo ${job.label} (${(buffer.byteLength / 1e6).toFixed(1)} MB)…`);
-        run.session = createIfcSession();
+        progress(`[${index + 1}/${jobs.length}] Lendo ${job.label} (${mb} MB)…` +
+          (heavyWarning ? " Arquivo grande: pode demorar. Se travar, use profundidade 0 ou o Corte DXF Local." : ""));
+        const tOpen = performance.now();
+        run.session = createIfcSession({ onProgress: formatProgress });
         await run.session.open(buffer);
         buffer = null; // o ArrayBuffer foi transferido para o worker
+        timings.aberturaMs = Math.round(performance.now() - tOpen);
+
         stage = "alinhamento";
+        const tAlign = performance.now();
         let calib = null;
         if (EMBEDDED && job.modelId) {
           try {
@@ -550,14 +662,20 @@ async function generate() {
             throw new Error(`Alinhamento não confiável (erro médio de ${(calib.residual * 100).toFixed(0)} cm). Confira as coordenadas no Log.`);
           }
         }
+        timings.alinhamentoMs = Math.round(performance.now() - tAlign);
         signal.throwIfAborted();
+
         stage = "corte e projeção";
+        cutStart = performance.now();
         progress(`[${index + 1}/${jobs.length}] Gerando corte de ${job.label}…`);
         const plane = EMBEDDED ? alignPlane(drawingPlane, calib) : drawingPlane;
         result = await run.session.cut(plane, { ...opts, scale, filterGuids: job.filterGuids || null });
+        timings.corteMs = Math.round(performance.now() - cutStart);
+        log("Tempos do arquivo", { arquivo: job.label, ...timings });
       } catch (err) {
         if (signal.aborted) throw err;
-        const reason = /aborted|memory|out of bounds|unreachable|WebAssembly/i.test(err?.message || "")
+        const memoryLimit = isMemoryOrReaderLimitError(err?.message);
+        const reason = memoryLimit
           ? "IFC muito pesado ou incompatível com o leitor." : (err?.message || String(err));
         skipped.push(job.label);
         const item = document.createElement("li");
@@ -565,7 +683,7 @@ async function generate() {
         $("skipped-files").append(item);
         $("warnings").hidden = false;
         // Arquivo acima do limite do navegador: leva direto ao processamento local.
-        if (err?.code === "IFC_TOO_LARGE" || reason === "IFC muito pesado ou incompatível com o leitor.") {
+        if (err?.code === "IFC_TOO_LARGE" || memoryLimit) {
           $("local-hint").hidden = false;
           $("local-processing").open = true;
         } else $("log-box").open = true;
@@ -578,11 +696,10 @@ async function generate() {
       }
       // Só incorpora um modelo depois que todo o trabalho do leitor terminou.
       stage = "agregação do desenho";
-      for (const [name, lines] of result.layers) {
-        if (!layers.has(name)) layers.set(name, []);
-        const target = layers.get(name);
-        for (const line of lines) target.push(line);
-        log(`Camada ${name}: ${lines.length} linhas`);
+      for (const [name, layerData] of result.layers) {
+        if (!layers.has(name)) layers.set(name, { chunks: [] });
+        layers.get(name).chunks.push(layerData);
+        log(`Camada ${name}: ${countLayerItems(layerData)} linhas`);
       }
       total += result.elementCount;
       sectionTotal += result.sectionElementCount;
@@ -628,7 +745,18 @@ async function generate() {
     await nextFrame();
     signal.throwIfAborted();
     const layerCount = layers.size;
-    const dxf = buildDxfBlob(layers, { units: opts.units });
+    const tDxf = performance.now();
+    const dxf = await buildDxfBlobAsync(layers, {
+      units: opts.units,
+      signal,
+      onProgress: (done, totalItems) => {
+        if (totalItems > 0) {
+          const pct = Math.min(100, Math.round((done * 100) / totalItems));
+          setProgressText(`Montando DXF (${pct}%)…`);
+        }
+      },
+    });
+    log("DXF montado", { dxfMs: Math.round(performance.now() - tDxf), MB: +(dxf.size / 1e6).toFixed(2) });
     layers.clear();
     const name = `corte_${skipped.length ? 'parcial_' : ''}${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "")}.dxf`;
     offerDownload(dxf, name);
@@ -642,8 +770,13 @@ async function generate() {
     const detail = err?.message || String(err);
     log("Detalhes da falha", { arquivo: currentFile, etapa: stage, mensagem: detail,
       elemento: err.ifcContext, stack: err.stack });
-    const explanation = /aborted|memory|out of bounds|unreachable/i.test(detail)
-      ? "O leitor IFC foi interrompido. Pode ser limite de memória ou uma geometria incompatível. Tente este arquivo isoladamente."
+    const memoryLimit = isMemoryOrReaderLimitError(detail);
+    if (memoryLimit) {
+      $("local-hint").hidden = false;
+      $("local-processing").open = true;
+    }
+    const explanation = memoryLimit
+      ? "O leitor IFC atingiu o limite de memória do navegador ou encontrou geometria incompatível. Tente profundidade 0, menos modelos por vez ou use o Corte DXF Local."
       : detail;
     const element = err.ifcContext
       ? ` Elemento #${err.ifcContext.expressID}${err.ifcContext.type ? ' (' + err.ifcContext.type + ')' : ''}.` : "";

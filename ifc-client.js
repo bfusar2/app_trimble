@@ -1,5 +1,5 @@
 // Um worker por IFC mantém o painel responsivo e libera toda a memória WASM ao terminar.
-export function createIfcSession() {
+export function createIfcSession({ onProgress = null } = {}) {
   const url = new URL("./ifc-worker.js", import.meta.url);
   url.search = new URL(import.meta.url).search;
   const worker = new Worker(url, { type: "module" });
@@ -16,6 +16,10 @@ export function createIfcSession() {
   }
 
   worker.onmessage = ({ data }) => {
+    if (data?.type === "progress") {
+      onProgress?.(data);
+      return;
+    }
     const task = pending.get(data.id);
     if (!task) return;
     pending.delete(data.id);

@@ -334,4 +334,28 @@ await test("Conteúdo base64 e download pesado são rejeitados e não cacheados"
   assert.equal(downloads, 2);
 });
 
+await test("Base64 pesado é rejeitado pelo tamanho estimado sem alocar string decodificada", async () => {
+  const realAtob = globalThis.atob;
+  let atobCalls = 0;
+  let maxLen = 0;
+  globalThis.atob = (str) => {
+    atobCalls++;
+    maxLen = Math.max(maxLen, str.length);
+    return realAtob(str);
+  };
+  try {
+    const bigIfc = new TextEncoder().encode("ISO-10303-21;\n" + "A".repeat(2000));
+    const source = createModelSource({
+      maxFileBytes: 1000,
+      getLoadedModel: async () => ({ blob: Buffer.from(bigIfc).toString("base64") }),
+      download: async () => { throw new Error("download inesperado"); },
+    });
+    await assert.rejects(source.get(model(), "project"), { code: "IFC_TOO_LARGE" });
+    assert.equal(atobCalls, 1);
+    assert.ok(maxLen <= 344, `atob recebeu ${maxLen} chars`);
+  } finally {
+    globalThis.atob = realAtob;
+  }
+});
+
 console.log(checks + " verificações passaram.");

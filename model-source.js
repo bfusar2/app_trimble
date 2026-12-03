@@ -1,6 +1,7 @@
 // Mantém apenas os bytes do IFC em cache. A geometria e a memória WASM são
 // liberadas pelo leitor após cada modelo, independentemente deste cache.
 export const MAX_IFC_BYTES = 1024 * 1024 * 1024;
+export const WARN_IFC_BYTES = 100 * 1024 * 1024;
 
 export function assertIfcSize(size, maxFileBytes = MAX_IFC_BYTES) {
   if (!hasSize(size) || Number(size) <= maxFileBytes) return;
@@ -71,12 +72,12 @@ export function createModelSource({ getLoadedModel, getMetadata, download, onSta
 
       if (getLoadedModel) {
         onStatus("trimble", model);
-        let blob = null;
+        let loadedContent = null;
         try {
           const loaded = await waitFor(getLoadedModel(model.id), signal, loadedModelTimeoutMs);
           if (matchesModel(loaded, model)) {
             assertIfcSize(loaded.file?.size, maxFileBytes);
-            blob = await waitFor(originalIfc(loaded.blob, maxFileBytes), signal);
+            loadedContent = await waitFor(originalIfc(loaded.blob, maxFileBytes), signal);
           }
         } catch (error) {
           signal?.throwIfAborted();
@@ -84,9 +85,14 @@ export function createModelSource({ getLoadedModel, getMetadata, download, onSta
           // O host pode não fornecer o conteúdo carregado. Usa o IFC original
           // pela API de arquivos quando o blob está ausente ou indisponível.
         }
-        if (blob) {
-          const buffer = await waitFor(blob.arrayBuffer(), signal);
-          remember(key, blob);
+        if (loadedContent) {
+          if (loadedContent.bytes) {
+            const { bytes } = loadedContent;
+            if (key && maxBytes > 0 && bytes.byteLength <= maxBytes) remember(key, new Blob([bytes]));
+            return { buffer: bytes.buffer, source: "trimble" };
+          }
+          const buffer = await waitFor(loadedContent.blob.arrayBuffer(), signal);
+          remember(key, loadedContent.blob);
           return { buffer, source: "trimble" };
         }
       }
@@ -145,24 +151,48 @@ function waitFor(promise, signal, timeoutMs = 0) {
 }
 
 async function originalIfc(content, maxFileBytes) {
-  let blob;
   if (typeof content === "string") {
-    // O Workspace API também pode devolver base64. URLs, data URLs e texto
-    // simples não são tratados como links e não provocam requisições adicionais.
-    const binary = atob(content);
-    const header = new TextDecoder().decode(Uint8Array.from(binary.slice(0, 256), char => char.charCodeAt(0)));
+    // O Workspace API também pode devolver base64. Valida cabeçalho e tamanho estimado
+    // antes de decodificar a string inteira em memória.
+    let prefix = "";
+    let cleanLen = 0;
+    let lastNonSpace = 0;
+    let secondLastNonSpace = 0;
+    for (let i = 0; i < content.length; i++) {
+      const ch = content.charCodeAt(i);
+      if (ch === 32 || ch === 10 || ch === 13 || ch === 9) continue;
+      if (prefix.length < 344) prefix += content[i];
+      secondLastNonSpace = lastNonSpace;
+      lastNonSpace = ch;
+      cleanLen++;
+    }
+    if (cleanLen < 16) return null;
+    let headBin;
+    try {
+      headBin = atob(prefix);
+    } catch {
+      return null;
+    }
+    const header = new TextDecoder().decode(Uint8Array.from(headBin.slice(0, 256), char => char.charCodeAt(0)));
     if (!/^\s*ISO-10303-21\s*;/i.test(header)) return null;
+    const pad = lastNonSpace === 61 ? (secondLastNonSpace === 61 ? 2 : 1) : 0;
+    const estimatedBytes = Math.floor((cleanLen * 3) / 4) - pad;
+    assertIfcSize(estimatedBytes, maxFileBytes);
+
+    const binary = atob(content);
     assertIfcSize(binary.length, maxFileBytes);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    blob = new Blob([bytes]);
-  } else if (Object.prototype.toString.call(content) === "[object Blob]" &&
+    return { bytes };
+  }
+  if (Object.prototype.toString.call(content) === "[object Blob]" &&
     typeof content.arrayBuffer === "function" && typeof content.slice === "function" &&
-    Number.isSafeInteger(content.size) && content.size >= 0) blob = content;
-  else return null;
-  if (!await isIfc(blob)) return null;
-  assertIfcSize(blob.size, maxFileBytes);
-  return blob;
+    Number.isSafeInteger(content.size) && content.size >= 0) {
+    if (!await isIfc(content)) return null;
+    assertIfcSize(content.size, maxFileBytes);
+    return { blob: content };
+  }
+  return null;
 }
 
 async function isIfc(blob) {

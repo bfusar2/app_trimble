@@ -3,12 +3,14 @@
 <body><h1>Fluxo de vários IFCs</h1><pre id="out">Rodando…</pre><iframe id="app" style="width:420px;height:850px"></iframe>
 <script type="module">
 const results = [];
-const check = (nome, ok) => { results.push({nome,ok:!!ok}); show(); };
-function show() { document.getElementById('out').textContent = results.map(r => `${r.ok ? 'OK' : 'FALHA'} — ${r.nome}`).join('\n'); }
+const check = (nome, ok, detalhe = '') => { results.push({nome,ok:!!ok,detalhe}); show(); };
+function show() { document.getElementById('out').textContent = results.map(r => `${r.ok ? 'OK' : 'FALHA'} — ${r.nome}${r.detalhe ? ' — ' + r.detalhe : ''}`).join('\n'); }
 const fixture = await (await fetch('teste.ifc')).text();
 const original = new Blob([fixture]);
 let hostCalls=0, downloads=0, selection=false, block=false, broken=false, heavy=false, metadataCalls=0;
 let release;
+let cameraState = { position: { x: 10, y: 20, z: 30 }, quaternion: { x: 0, y: 0, z: 0, w: 1 }, projectionType: 'perspective', fieldOfView: 60 };
+const cameraCalls = [];
 const models=['a','b','c'].map(id=>({id,name:id+'.ifc',versionId:'1'}));
 window.fakeAPI={
  project:{getCurrentProject:async()=>({id:'test',name:'Teste',location:'northAmerica'})},
@@ -16,6 +18,8 @@ window.fakeAPI={
  viewer:{
   getModels:async()=>models,
   getSectionPlanes:async()=>[{id:'plane',positionX:0,positionY:0,positionZ:1500,directionX:0,directionY:0,directionZ:1}],
+  getCamera:async()=>JSON.parse(JSON.stringify(cameraState)),
+  setCamera:async(cam,opts)=>{cameraCalls.push({cam,opts});cameraState=JSON.parse(JSON.stringify(cam));},
   getLoadedModel:async id=>{
    hostCalls++;
    if(block) await new Promise(resolve=>{release=resolve;});
@@ -116,6 +120,43 @@ try {
  await until(()=>frame.contentWindow.lastDownload.url!==firstExport);
  const again=JSON.parse(await (await fetch(frame.contentWindow.lastDownload.url)).text());
  check('Botão do aviso exporta a mesma configuração do processamento local',again.schema==='corte-dxf-job'&&again.models.length===3);
+
+ // Testes dos botões de câmera ortogonal e evento de tesoura
+ doc.getElementById('btn-align-view').click();
+ await until(()=>cameraCalls.length===1 && !doc.getElementById('btn-restore-view').hidden);
+ check('Alinhar vista aplica projeção ortogonal e mostra Inverter/Voltar',
+  cameraCalls[0].cam.projectionType==='ortho' && !doc.getElementById('btn-flip-view').hidden && !doc.getElementById('btn-restore-view').hidden);
+ doc.getElementById('btn-flip-view').click();
+ await until(()=>cameraCalls.length===2);
+ check('Inverter lado move câmera para o lado oposto (-normal)',cameraCalls[1].cam.position.z < 1.5);
+ doc.getElementById('btn-restore-view').click();
+ await until(()=>cameraCalls.length===3 && doc.getElementById('btn-restore-view').hidden);
+ check('Voltar à vista anterior restaura perspectiva e posição originais',
+  cameraCalls[2].cam.projectionType==='perspective' && cameraCalls[2].cam.position.x===10 && doc.getElementById('btn-restore-view').hidden);
+ frame.contentWindow.testEvent('viewer.onSectionPlaneChanged', {});
+ check('Evento de tesoura recebido é registrado no Log',doc.getElementById('log').textContent.includes('viewer.onSectionPlaneChanged'));
+
+ // Erro de limite de memória V8 (Map maximum size exceeded) vindo do leitor direciona ao auxiliar local
+ const RealWorker = frame.contentWindow.Worker;
+ let workerCall = 0;
+ frame.contentWindow.Worker = class extends RealWorker {
+  postMessage(msg, transfer) {
+   if (msg.method === 'open' && workerCall++ === 1) {
+    setTimeout(() => this.onmessage({ data: { id: msg.id, error: { message: 'Map maximum size exceeded', stack: 'test' } } }), 0);
+    return;
+   }
+   return super.postMessage(msg, transfer);
+  }
+ };
+ broken=false; heavy=false;
+ doc.getElementById('btn-clear-cache').click();
+ await run();
+ frame.contentWindow.Worker = RealWorker;
+ check('Erro de memória V8 (Map maximum size exceeded) direciona ao Corte DXF Local',
+  !doc.getElementById('local-hint').hidden && doc.getElementById('local-processing').open &&
+  doc.getElementById('skipped-files').textContent.includes('IFC muito pesado') &&
+  doc.getElementById('progress').textContent.includes('Pronto: 2 arquivo(s)'),
+  doc.getElementById('progress').textContent + ' | ' + doc.getElementById('skipped-files').textContent);
 } catch(error) {check(error.stack||String(error),false);}
 window.__result={total:results.length,falhas:results.filter(r=>!r.ok)};show();
 </script></body></html>

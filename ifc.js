@@ -126,11 +126,12 @@ function toWorld(verts, m) {
  * Caixas envolventes (m, Z para cima) de até `limit` elementos, com o GUID IFC.
  * Usado para alinhar o IFC com as coordenadas do Visualizador 3D.
  */
-export function sampleBoxes(model, limit = 40) {
+export function sampleBoxes(model, limit = 40, { onProgress = null } = {}) {
   if (!Number.isInteger(limit) || limit <= 0) return [];
   const boxes = new Map(); // expressID -> {min,max}
   const candidates = model.productIds();
   const guids = new Map();
+  let lastTick = Date.now();
   // Não triangula candidatos sem representação própria para obter amostras.
   // Distribui a leitura pela lista (passo fixo) para cobrir toda a extensão do modelo.
   // Cada chamada recebe um único ID: uma falha WASM identifica a peça exata.
@@ -162,6 +163,10 @@ export function sampleBoxes(model, limit = 40) {
               if (v > b.max[a]) b.max[a] = v;
             }
         }, [id]);
+        if (onProgress && Date.now() - lastTick >= 300) {
+          lastTick = Date.now();
+          onProgress({ phase: "sample", done: boxes.size, total: limit });
+        }
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err));
         error.ifcContext = context;
@@ -178,14 +183,25 @@ export function sampleBoxes(model, limit = 40) {
  * depth em metros; direction = -1 ou 1 indica o lado da normal do plano.
  * filterGuids: Set opcional de GUIDs na forma canônica (canonGuid) — corta só esses elementos.
  */
-export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth = 0, direction = -1, grid = false, hatching = false } = {}) {
+export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth = 0, direction = -1, grid = false, hatching = false, onProgress = null } = {}) {
   if (!Number.isFinite(depth) || depth < 0) throw new Error("Informe uma profundidade válida, maior ou igual a zero.");
   if (direction !== -1 && direction !== 1) throw new Error("Sentido da profundidade inválido.");
   const result = new Map();
   const views = new Map(), pieces = new Map();
   const elements = new Set(), sectionElements = new Set(), viewElements = new Set();
-  const selected = filterGuids ? model.productIds().filter(id => filterGuids.has(canonGuid(model.guidOf(id)))) : null;
+  const selected = filterGuids ? model.productIds().filter(id => {
+    const code = model.api.GetLineType(model.modelID, id);
+    if (!model.api.IsIfcElement(code) || SKIP_TYPES.has(model.typeOf(id))) return false;
+    return filterGuids.has(canonGuid(model.guidOf(id)));
+  }) : null;
+  let meshes = 0;
+  let lastTick = Date.now();
   forEachMesh(model, ({ expressID, type, positions, index }) => {
+    meshes++;
+    if (onProgress && Date.now() - lastTick >= 300) {
+      lastTick = Date.now();
+      onProgress({ phase: "cut", meshes, elements: elements.size });
+    }
     // Rejeita a malha fora da faixa antes de soldar vértices e criar as
     // estruturas de arestas da projeção, que são a parte mais custosa da vista.
     let min = Infinity, max = -Infinity;
@@ -222,9 +238,12 @@ export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth
   }, selected);
   for (const [k, v] of result) if (!v.length) result.delete(k);
   for (const [k, v] of views) if (!v.length) views.delete(k);
+  if (hatching && pieces.size && onProgress) onProgress({ phase: "hatch", pieces: pieces.size });
+  const hatchLines = [...pieces.values()].flatMap(segs => hatch(chainSegments(segs, .0005*scale), .1*scale));
+  pieces.clear();
   return {
     gridLines: grid ? gridLines(model, plane, scale, filterGuids && (id => filterGuids.has(canonGuid(model.guidOf(id))))) : [],
-    hatchLines: [...pieces.values()].flatMap(segs => hatch(chainSegments(segs, .0005*scale), .1*scale)),
+    hatchLines,
     segmentsByType: result, viewSegmentsByType: views, elementCount: elements.size,
     sectionElementCount: sectionElements.size, viewElementCount: viewElements.size,
   };

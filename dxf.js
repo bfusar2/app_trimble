@@ -14,47 +14,105 @@ const KNOWN_COLORS = {
 const FALLBACK = [10, 50, 90, 130, 170, 210, 250, 20, 60, 100, 140, 180, 220];
 
 const safeLayer = (name) => String(name).replace(/[<>/\\":;?*|=,]/g, "_").slice(0, 255) || "0";
+const CHUNK_CHARS = 64 * 1024;
+
+function forEachLayerPart(layerData, fn) {
+  if (Array.isArray(layerData)) {
+    fn(layerData);
+  } else if (layerData?.packed) {
+    fn(layerData);
+  } else if (layerData?.chunks) {
+    for (const part of layerData.chunks) forEachLayerPart(part, fn);
+  }
+}
+
+export function countLayerItems(layerData) {
+  let count = 0;
+  forEachLayerPart(layerData, (part) => {
+    count += part.packed ? part.count : part.length;
+  });
+  return count;
+}
+
+function countEntities(layers) {
+  let total = 0;
+  for (const layerData of layers.values()) total += countLayerItems(layerData);
+  return total;
+}
 
 /**
- * layers: Map<nomeCamada, [{ points: [[x,y],...], closed }]>
+ * layers: Map<nomeCamada, itens | camadaEmpacotada | { chunks: [...] }>
  * Itens especiais: { points: [[x,y]], text, height } → TEXT; { points: [[x,y]], point: true } → POINT;
  * { points: [[x,y]], circle: raio } → CIRCLE.
  * units: "mm" | "m"
  */
 export function buildDxf(layers, options = {}) {
-  const out = [];
-  writeDxf(layers, options, (code, value) => out.push(String(code), String(value)));
-  return out.join("\r\n") + "\r\n";
+  const parts = [];
+  for (const part of generateDxfChunks(layers, options)) parts.push(part);
+  return parts.join("");
 }
 
 /** Gera o arquivo em blocos sem montar uma string única com todo o DXF. */
 export function buildDxfBlob(layers, options = {}) {
   const parts = [];
-  let chunk = "";
-  writeDxf(layers, options, (code, value) => {
-    chunk += `${code}\r\n${value}\r\n`;
-    if (chunk.length >= 64 * 1024) {
-      parts.push(new Blob([chunk]));
-      chunk = "";
-    }
-  });
-  if (chunk) parts.push(new Blob([chunk]));
+  for (const part of generateDxfChunks(layers, options)) parts.push(new Blob([part]));
   return new Blob(parts, { type: "application/dxf" });
 }
 
-function writeDxf(layers, { units = "mm" }, g) {
+/** Versão assíncrona que cede o event loop periodicamente para não travar a interface. */
+export async function buildDxfBlobAsync(layers, { units = "mm", signal = null, onProgress = null } = {}) {
+  signal?.throwIfAborted();
+  const parts = [];
+  const total = countEntities(layers);
+  let done = 0;
+  let lastYield = Date.now();
+  for (const part of generateDxfChunks(layers, { units, onEntity: () => { done++; } })) {
+    signal?.throwIfAborted();
+    parts.push(new Blob([part]));
+    if (Date.now() - lastYield >= 50) {
+      onProgress?.(done, total);
+      await new Promise((r) => setTimeout(r, 0));
+      lastYield = Date.now();
+    }
+  }
+  signal?.throwIfAborted();
+  onProgress?.(total, total);
+  return new Blob(parts, { type: "application/dxf" });
+}
+
+function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
   const num = (x) => (Math.round(x * 1e4) / 1e4).toString();
+  let chunk = "";
+  const g = (code, value) => {
+    chunk += `${code}\r\n${value}\r\n`;
+  };
 
   // Extensão do desenho (ajuda o CAD a dar zoom no lugar certo)
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const lines of layers.values())
-    for (const l of lines)
-      for (const [x, y] of l.points) {
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x > maxX) maxX = x;
-        if (y > maxY) maxY = y;
+  for (const layerData of layers.values()) {
+    forEachLayerPart(layerData, (part) => {
+      if (part.packed) {
+        const { coords, offsets, count } = part;
+        const limit = (offsets[count] || 0) * 2;
+        for (let i = 0; i < limit; i += 2) {
+          const x = coords[i], y = coords[i + 1];
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        }
+      } else {
+        for (const l of part) {
+          for (const [x, y] of l.points) {
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+          }
+        }
       }
+    });
+  }
   if (!isFinite(minX)) minX = minY = maxX = maxY = 0;
 
   // HEADER
@@ -89,36 +147,64 @@ function writeDxf(layers, { units = "mm" }, g) {
   // (colorido) fica por cima das linhas de vista (cinza) que coincidem com ele.
   const ordered = [...layers].sort((a, b) => a[0].toUpperCase().endsWith("_VISTA") === b[0].toUpperCase().endsWith("_VISTA")
     ? 0 : a[0].toUpperCase().endsWith("_VISTA") ? -1 : 1);
-  for (const [rawName, lines] of ordered) {
+
+  for (const [rawName, layerData] of ordered) {
     const layer = safeLayer(rawName);
-    for (const { points, closed, text, height, point, circle } of lines) {
-      if (text) {
-        g(0, "TEXT"); g(8, layer); g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0);
-        g(40, num(height)); g(1, String(text).replace(/[\r\n]/g, " "));
-        continue;
+    const parts = [];
+    forEachLayerPart(layerData, (part) => parts.push(part));
+    for (const part of parts) {
+      if (part.packed) {
+        const { count, coords, offsets, closed } = part;
+        for (let i = 0; i < count; i++) {
+          const start = offsets[i];
+          const end = offsets[i + 1];
+          const len = end - start;
+          onEntity?.();
+          if (len >= 2) {
+            if (len === 2 && !closed[i]) {
+              const b = 2 * start;
+              g(0, "LINE"); g(8, layer);
+              g(10, num(coords[b])); g(20, num(coords[b + 1])); g(30, 0);
+              g(11, num(coords[b + 2])); g(21, num(coords[b + 3])); g(31, 0);
+            } else {
+              g(0, "POLYLINE"); g(8, layer); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, closed[i] ? 1 : 0);
+              for (let p = start; p < end; p++) {
+                g(0, "VERTEX"); g(8, layer); g(10, num(coords[2 * p])); g(20, num(coords[2 * p + 1])); g(30, 0);
+              }
+              g(0, "SEQEND"); g(8, layer);
+            }
+          }
+          if (chunk.length >= CHUNK_CHARS) { yield chunk; chunk = ""; }
+        }
+      } else {
+        for (const { points, closed, text, height, point, circle } of part) {
+          onEntity?.();
+          if (text) {
+            g(0, "TEXT"); g(8, layer); g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0);
+            g(40, num(height)); g(1, String(text).replace(/[\r\n]/g, " "));
+          } else if (point) {
+            g(0, "POINT"); g(8, layer); g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0);
+          } else if (circle) {
+            g(0, "CIRCLE"); g(8, layer); g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0); g(40, num(circle));
+          } else if (points.length >= 2) {
+            if (points.length === 2 && !closed) {
+              g(0, "LINE"); g(8, layer);
+              g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0);
+              g(11, num(points[1][0])); g(21, num(points[1][1])); g(31, 0);
+            } else {
+              g(0, "POLYLINE"); g(8, layer); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, closed ? 1 : 0);
+              for (const [x, y] of points) {
+                g(0, "VERTEX"); g(8, layer); g(10, num(x)); g(20, num(y)); g(30, 0);
+              }
+              g(0, "SEQEND"); g(8, layer);
+            }
+          }
+          if (chunk.length >= CHUNK_CHARS) { yield chunk; chunk = ""; }
+        }
       }
-      if (point) {
-        g(0, "POINT"); g(8, layer); g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0);
-        continue;
-      }
-      if (circle) {
-        g(0, "CIRCLE"); g(8, layer); g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0); g(40, num(circle));
-        continue;
-      }
-      if (points.length < 2) continue;
-      if (points.length === 2 && !closed) {
-        g(0, "LINE"); g(8, layer);
-        g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0);
-        g(11, num(points[1][0])); g(21, num(points[1][1])); g(31, 0);
-        continue;
-      }
-      g(0, "POLYLINE"); g(8, layer); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, closed ? 1 : 0);
-      for (const [x, y] of points) {
-        g(0, "VERTEX"); g(8, layer); g(10, num(x)); g(20, num(y)); g(30, 0);
-      }
-      g(0, "SEQEND"); g(8, layer);
     }
   }
   g(0, "ENDSEC");
   g(0, "EOF");
+  if (chunk) yield chunk;
 }

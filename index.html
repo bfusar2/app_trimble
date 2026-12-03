@@ -32,7 +32,12 @@
           <label>Normal Z <input id="nz" type="number" value="1" step="0.1" /></label>
         </div>
       </div>
-      <button id="btn-refresh" class="secondary small">Atualizar planos</button>
+      <div class="actions">
+        <button id="btn-refresh" class="secondary small">Atualizar planos</button>
+        <button id="btn-align-view" class="secondary small" hidden>Alinhar vista com a tesoura</button>
+        <button id="btn-flip-view" class="secondary small" hidden>Inverter lado</button>
+        <button id="btn-restore-view" class="secondary small" hidden>Voltar à vista anterior</button>
+      </div>
     </section>
 
     <!-- 2. Modelos -->
@@ -104,6 +109,6 @@
   </details>
 
   <!-- Ao publicar uma versão nova, aumente o número abaixo -->
-  <script type="module" src="app.js?v=12"></script>
+  <script type="module" src="app.js?v=13"></script>
 </body>
 </html>
