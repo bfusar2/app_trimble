@@ -9,7 +9,7 @@ const fixture = await (await fetch('teste.ifc')).text();
 const original = new Blob([fixture]);
 let hostCalls=0, downloads=0, selection=false, block=false, broken=false, heavy=false, metadataCalls=0;
 let release;
-let cameraState = { position: { x: 10, y: 20, z: 30 }, quaternion: { x: 0, y: 0, z: 0, w: 1 }, projectionType: 'perspective', fieldOfView: 60 };
+let cameraState = { position: { x: 10, y: 20, z: 30 }, quaternion: { x: 0, y: 1, z: 0, w: 0 }, projectionType: 'perspective', fieldOfView: 60 };
 const cameraCalls = [];
 const models=['a','b','c'].map(id=>({id,name:id+'.ifc',versionId:'1'}));
 window.fakeAPI={
@@ -124,8 +124,8 @@ try {
  // Testes dos botões de câmera ortogonal e evento de tesoura
  doc.getElementById('btn-align-view').click();
  await until(()=>cameraCalls.length===1 && !doc.getElementById('btn-restore-view').hidden);
- check('Alinhar vista aplica projeção ortogonal e mostra Inverter/Voltar',
-  cameraCalls[0].cam.projectionType==='ortho' && !doc.getElementById('btn-flip-view').hidden && !doc.getElementById('btn-restore-view').hidden);
+ check('Alinhar vista aplica projeção ortogonal do lado +normal e mostra Inverter/Voltar',
+  cameraCalls[0].cam.projectionType==='ortho' && cameraCalls[0].cam.position.z > 1.5 && !doc.getElementById('btn-flip-view').hidden && !doc.getElementById('btn-restore-view').hidden);
  doc.getElementById('btn-flip-view').click();
  await until(()=>cameraCalls.length===2);
  check('Inverter lado move câmera para o lado oposto (-normal)',cameraCalls[1].cam.position.z < 1.5);

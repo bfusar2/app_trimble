@@ -45,6 +45,8 @@ let downloadUrl = null;
 let logDownloadUrl = null;
 let savedCamera = null;
 let viewAlignment = null;
+let currentBatchPrefix = "";
+let loggedModelKeys = false;
 const modelChoices = new Map();
 const source = createModelSource({
   getLoadedModel: id => API.viewer.getLoadedModel(id),
@@ -52,7 +54,7 @@ const source = createModelSource({
   download: downloadModel,
   onStatus: (origin, model) => {
     const action = { cache: "Reutilizando IFC em cache", trimble: "Consultando IFC carregado no Trimble", download: "Baixando IFC" }[origin];
-    progress(`${action}: ${model.name}…`);
+    progress(`${currentBatchPrefix}${action}: ${model.name}…`);
   },
 });
 
@@ -60,7 +62,7 @@ const source = createModelSource({
 
 function log(msg, data) {
   const line = `[${new Date().toLocaleTimeString()}] ${msg}` + (data !== undefined ? " " + JSON.stringify(data) : "");
-  $("log").textContent = (line + "\n" + $("log").textContent).slice(0, 60000);
+  $("log").textContent = (line + "\n" + $("log").textContent).slice(0, 250000);
   console.log("[CorteDXF]", msg, data ?? "");
 }
 
@@ -172,6 +174,10 @@ async function refresh() {
   if (generation) { generation.refreshPending = true; return; }
   planes = nextPlanes;
   models = nextModels;
+  if (!loggedModelKeys && models.length) {
+    loggedModelKeys = true;
+    log("Campos do modelo no visualizador", Object.keys(models[0]));
+  }
   source.prune(models, project?.id);
   renderPlanes();
   renderModels();
@@ -247,7 +253,7 @@ async function alignViewToSection(toggleFlip) {
   viewAlignment = { planeId, flip, target: meta.target, distance: meta.distance, orthoSize: meta.orthoSize };
   $("btn-flip-view").hidden = false;
   $("btn-restore-view").hidden = false;
-  progress(`Vista alinhada em projeção ortogonal (${flip ? "lado invertido" : "sentido da profundidade padrão"}).`);
+  progress(`Vista alinhada em projeção ortogonal (${flip ? "lado invertido" : "sentido da tesoura"}).`);
 }
 
 async function restorePreviousView() {
@@ -288,6 +294,17 @@ function renderModels() {
     box.innerHTML += '<p class="hint">Nenhum modelo carregado no visualizador.</p>';
     return;
   }
+  const summary = document.createElement("p");
+  summary.id = "models-summary";
+  summary.className = "hint";
+  box.append(summary);
+  const updateSummary = () => {
+    const ifcs = models.filter(m => /\.ifc$/i.test(m.name || ""));
+    const checkedCount = ifcs.filter(m => modelChoices.get(m.id) ?? true).length;
+    summary.textContent = ifcs.length
+      ? `${checkedCount} de ${ifcs.length} IFC(s) marcado(s). Desmarque modelos longe da tesoura para baixar mais rápido.`
+      : "Nenhum modelo IFC carregado.";
+  };
   models.forEach((m, i) => {
     const isIfc = /\.ifc$/i.test(m.name || "");
     const label = document.createElement("label");
@@ -295,11 +312,15 @@ function renderModels() {
     label.innerHTML = `<input type="checkbox" value="${i}" ${isIfc ? "checked" : "disabled"}/> `;
     const input = label.querySelector("input");
     input.checked = isIfc && (modelChoices.get(m.id) ?? true);
-    input.onchange = () => modelChoices.set(m.id, input.checked);
+    input.onchange = () => {
+      modelChoices.set(m.id, input.checked);
+      updateSummary();
+    };
     label.append(m.name || m.id);
     if (!isIfc) label.title = "Só IFC é suportado. Exporte o modelo como IFC e envie ao projeto.";
     box.append(label);
   });
+  updateSummary();
 }
 
 function selectModels(checked) {
@@ -378,7 +399,7 @@ async function authedFetch(url, signal) {
   return res;
 }
 
-async function downloadModel(model, signal) {
+async function downloadModel(model, signal, onProgress = null) {
   const base = apiBase();
   const v = model.versionId ? `?versionId=${encodeURIComponent(model.versionId)}` : "";
   const candidates = [`${base}files/fs/${model.id}/downloadurl${v}`, `${base}files/${model.id}/downloadurl${v}`];
@@ -403,9 +424,53 @@ async function downloadModel(model, signal) {
 
   const res = await fetch(url, { signal });
   if (!res.ok) throw new Error(`Falha no download do IFC (${res.status}). Use 'Carregar IFC do computador'.`);
-  try { assertIfcSize(Number(res.headers.get("Content-Length"))); }
+  const totalHeader = Number(res.headers.get("Content-Length"));
+  const total = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : 0;
+  try { assertIfcSize(total); }
   catch (error) { await res.body?.cancel(); throw error; }
-  return res.arrayBuffer();
+
+  if (!res.body?.getReader) return res.arrayBuffer();
+  const reader = res.body.getReader();
+  const startMs = performance.now();
+  let lastEmit = startMs;
+  let loaded = 0;
+  let buf = total > 0 ? new Uint8Array(total) : null;
+  let chunks = buf ? null : [];
+  try {
+    while (true) {
+      signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      const nextLoaded = loaded + value.byteLength;
+      assertIfcSize(nextLoaded);
+      if (buf) {
+        if (nextLoaded <= buf.byteLength) {
+          buf.set(value, loaded);
+        } else {
+          chunks = [buf.subarray(0, loaded), value];
+          buf = null;
+        }
+      } else {
+        chunks.push(value);
+      }
+      loaded = nextLoaded;
+      const now = performance.now();
+      if (onProgress && now - lastEmit >= 250) {
+        lastEmit = now;
+        const elapsedSec = Math.max((now - startMs) / 1000, 0.05);
+        onProgress({ loaded, total, mbPerSec: loaded / 1e6 / elapsedSec });
+      }
+    }
+  } catch (err) {
+    try { await reader.cancel(); } catch {}
+    throw err;
+  }
+  if (buf) return loaded === buf.byteLength ? buf.buffer : buf.slice(0, loaded).buffer;
+  const out = new Uint8Array(loaded);
+  let off = 0;
+  for (const chunk of chunks) { out.set(chunk, off); off += chunk.byteLength; }
+  return out.buffer;
 }
 
 async function getModelMetadata(model, signal) {
@@ -567,7 +632,7 @@ async function generate() {
           assertIfcSize(file.size);
           return { buffer: await file.arrayBuffer(), source: "local" };
         } }]
-      : checked.map(m => ({ label: m.name, modelId: m.id, getBuffer: () => source.get(m, project?.id, { signal }) }));
+      : checked.map(m => ({ label: m.name, modelId: m.id, getBuffer: (onDownloadProgress) => source.get(m, project?.id, { signal, onDownloadProgress }) }));
     if (!jobs.length) throw new Error(EMBEDDED ? "Marque ao menos um modelo IFC." : "Escolha um arquivo .ifc.");
 
     // Resolva a seleção antes de baixar: modelos sem objetos selecionados são dispensados.
@@ -598,14 +663,26 @@ async function generate() {
     for (const [index, job] of jobs.entries()) {
       signal.throwIfAborted();
       currentFile = job.label;
+      currentBatchPrefix = `[${index + 1}/${jobs.length}] `;
       stage = job.selectionError ? "seleção de objetos" : "obtenção do IFC";
       let result;
       const timings = {};
       try {
         if (job.selectionError) throw job.selectionError;
         const tFetch = performance.now();
-        progress(`[${index + 1}/${jobs.length}] Obtendo ${job.label}…`);
-        let { buffer, source: origin } = await withAbort(job.getBuffer(), signal);
+        progress(`${currentBatchPrefix}Obtendo ${job.label}…`);
+        const onDownloadProgress = ({ loaded, total: totalBytes, mbPerSec }) => {
+          const loadedMb = (loaded / 1e6).toFixed(1);
+          const speed = mbPerSec.toFixed(1);
+          if (totalBytes > 0) {
+            const totalMb = (totalBytes / 1e6).toFixed(1);
+            const pct = Math.min(100, Math.round((loaded * 100) / totalBytes));
+            setProgressText(`${currentBatchPrefix}Baixando ${job.label} — ${loadedMb} / ${totalMb} MB (${pct}%, ${speed} MB/s)…`);
+          } else {
+            setProgressText(`${currentBatchPrefix}Baixando ${job.label} — ${loadedMb} MB (${speed} MB/s)…`);
+          }
+        };
+        let { buffer, source: origin } = await withAbort(job.getBuffer(onDownloadProgress), signal);
         timings.obtencaoMs = Math.round(performance.now() - tFetch);
         signal.throwIfAborted();
         const fileSize = buffer.byteLength;
@@ -782,6 +859,7 @@ async function generate() {
       ? ` Elemento #${err.ifcContext.expressID}${err.ifcContext.type ? ' (' + err.ifcContext.type + ')' : ''}.` : "";
     throw new Error(`${currentFile ? 'Arquivo “' + currentFile + '” — ' : ''}${stage}: ${explanation}${element} Use “Baixar Log” para obter os detalhes completos.`);
   } finally {
+    currentBatchPrefix = "";
     run.session?.close();
     controls.forEach((control, index) => { control.disabled = disabled[index]; });
     $("btn-cancel").hidden = true;

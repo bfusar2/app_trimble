@@ -17,20 +17,20 @@ function check(name, cond, detail = "") {
 {
   const id = matrixToQuaternion([1, 0, 0], [0, 1, 0], [0, 0, 1]);
   check("Identidade gera quaternion [0,0,0,1]", nearVec([id.x, id.y, id.z, id.w], [0, 0, 0, 1]));
-  for (const [label, r, u, b] of [
+  for (const [label, c0, c1, c2] of [
     ["180° em X", [1, 0, 0], [0, -1, 0], [0, 0, -1]],
     ["180° em Y", [-1, 0, 0], [0, 1, 0], [0, 0, -1]],
     ["180° em Z", [-1, 0, 0], [0, -1, 0], [0, 0, 1]],
   ]) {
-    const q = matrixToQuaternion(r, u, b);
+    const q = matrixToQuaternion(c0, c1, c2);
     check(`Quaternion 180° (${label}) preserva base`,
-      nearVec(rotateVecByQuaternion([1, 0, 0], q), r) &&
-      nearVec(rotateVecByQuaternion([0, 1, 0], q), u) &&
-      nearVec(rotateVecByQuaternion([0, 0, 1], q), b));
+      nearVec(rotateVecByQuaternion([1, 0, 0], q), c0) &&
+      nearVec(rotateVecByQuaternion([0, 1, 0], q), c1) &&
+      nearVec(rotateVecByQuaternion([0, 0, 1], q), c2));
   }
 }
 
-// 2) Planta, cortes verticais e inclinados — padrão (opção A: olha para -normal) e flip
+// 2) Convenção real do Trimble (+Z = direção de visão, +Y = upDirection)
 const cases = [
   ["planta horizontal +Z", { positionX: 0, positionY: 0, positionZ: 1500, directionX: 0, directionY: 0, directionZ: 1 }],
   ["planta horizontal -Z", { positionX: 0, positionY: 0, positionZ: 1500, directionX: 0, directionY: 0, directionZ: -1 }],
@@ -38,26 +38,31 @@ const cases = [
   ["corte vertical Y", { positionX: 0, positionY: 3000, positionZ: 0, directionX: 0, directionY: 1, directionZ: 0 }],
   ["corte vertical oblíquo", { positionX: 0, positionY: 0, positionZ: 0, directionX: 0.29, directionY: -0.96, directionZ: 0 }],
   ["corte inclinado 45°", { positionX: 0, positionY: 0, positionZ: 0, directionX: 0, directionY: Math.SQRT1_2, directionZ: Math.SQRT1_2 }],
-  ["corte inclinado 3D", { positionX: 0, positionY: 0, positionZ: 0, directionX: 0.5, directionY: 0.5, directionZ: Math.SQRT1_2 }],
+  ["corte inclinado 3D (caso real)", { positionX: 0, positionY: 0, positionZ: 0, directionX: 0.6224, directionY: 0.3613, directionZ: 0.6943 }],
 ];
 
 for (const [label, tcPlane] of cases) {
   const lenN = Math.hypot(tcPlane.directionX, tcPlane.directionY, tcPlane.directionZ);
   const n = [tcPlane.directionX / lenN, tcPlane.directionY / lenN, tcPlane.directionZ / lenN];
+  const ptM = [tcPlane.positionX / 1000, tcPlane.positionY / 1000, tcPlane.positionZ / 1000];
   for (const flip of [false, true]) {
     const { camera, meta } = computeSectionCamera(tcPlane, null, { flip });
     const q = camera.quaternion;
-    const r = rotateVecByQuaternion([1, 0, 0], q);
+    const c0 = rotateVecByQuaternion([1, 0, 0], q);
     const u = rotateVecByQuaternion([0, 1, 0], q);
-    const b = rotateVecByQuaternion([0, 0, 1], q);
-    const fwd = rotateVecByQuaternion([0, 0, -1], q);
+    const f = rotateVecByQuaternion([0, 0, 1], q);
     const expectedFwd = flip ? n : [-n[0], -n[1], -n[2]];
+    const screenRight = cross(f, u);
+    const camPos = [camera.position.x, camera.position.y, camera.position.z];
+    const sideDot = dot([camPos[0] - ptM[0], camPos[1] - ptM[1], camPos[2] - ptM[2]], n);
 
     check(`${label} (${flip ? "invertido" : "padrão"}): ortogonalidade e det=+1`,
-      nearVec(r, meta.right) && nearVec(u, meta.up) && nearVec(b, meta.back) &&
-      near(dot(cross(r, u), b), 1));
+      nearVec(u, meta.up) && nearVec(f, meta.fwd) && nearVec(screenRight, meta.right) &&
+      near(dot(cross(c0, u), f), 1));
     check(`${label} (${flip ? "invertido" : "padrão"}): câmera ortogonal olhando para ${flip ? "+normal" : "-normal"}`,
-      camera.projectionType === "ortho" && nearVec(fwd, expectedFwd));
+      camera.projectionType === "ortho" && nearVec(f, expectedFwd));
+    check(`${label} (${flip ? "invertido" : "padrão"}): posição no lado ${flip ? "-normal" : "+normal"} (>= 10 m)`,
+      flip ? sideDot <= -10 + 1e-6 : sideDot >= 10 - 1e-6);
 
     if (Math.abs(n[2]) <= 0.9) {
       check(`${label} (${flip ? "invertido" : "padrão"}): cima aponta para +Z`, u[2] > 0);
@@ -67,12 +72,19 @@ for (const [label, tcPlane] of cases) {
   }
 }
 
-// 3) Alvo próximo à câmera quando o ponto da tesoura está distante (ex.: coordenadas UTM)
+// Planta horizontal +Z padrão: direita na tela coincide com +X do DXF
+{
+  const { meta } = computeSectionCamera({ positionX: 0, positionY: 0, positionZ: 1500, directionX: 0, directionY: 0, directionZ: 1 });
+  check("Planta +Z padrão: direita da tela é +X e cima é +Y", nearVec(meta.right, [1, 0, 0]) && nearVec(meta.up, [0, 1, 0]));
+}
+
+// 3) Alvo próximo à câmera quando o ponto da tesoura está distante (UTM), ignorando lookAt a 1 m
 {
   const tcPlane = { positionX: 0, positionY: 0, positionZ: 450000, directionX: 0, directionY: 0, directionZ: 1 };
   const current = {
     position: { x: 734820, y: 7527210, z: 480 },
-    quaternion: { x: 0, y: 0, z: 0, w: 1 }, // olha para -Z
+    lookAt: { x: 734820, y: 7527210, z: 479 }, // 1 m de distância, como no Trimble real
+    quaternion: { x: 0, y: 1, z: 0, w: 0 }, // +Z rotacionado olha para -Z
     projectionType: "perspective",
     fieldOfView: 60,
   };
@@ -84,24 +96,30 @@ for (const [label, tcPlane] of cases) {
     near(camera.orthoSize, 2 * 30 * Math.tan((60 * Math.PI) / 360)));
 }
 
-// 4) Preservação de orthoSize e flip em torno da mesma âncora
+// 4) Preservação de orthoSize, distância mínima de 10 m e flip em torno da mesma âncora
 {
   const tcPlane = { positionX: 5000, positionY: 0, positionZ: 0, directionX: 1, directionY: 0, directionZ: 0 };
-  const current = { position: { x: 25, y: 10, z: 3 }, projectionType: "ortho", orthoSize: 18 };
-  const first = computeSectionCamera(tcPlane, current);
-  check("orthoSize existente é preservado", first.camera.orthoSize === 18);
-  const flipped = computeSectionCamera(tcPlane, current, { flip: true, anchor: first.meta });
+  const closeCam = {
+    position: { x: 7, y: 10, z: 3 },
+    lookAt: { x: 6, y: 10, z: 3 }, // a 1 m do plano
+    projectionType: "ortho",
+    orthoSize: 4.5,
+  };
+  const first = computeSectionCamera(tcPlane, closeCam);
+  check("orthoSize existente é preservado mesmo com câmera próxima", first.camera.orthoSize === 4.5);
+  check("Câmera próxima é afastada para >= 10 m do plano", first.meta.distance >= 10 && first.camera.position.x >= 15);
+  const flipped = computeSectionCamera(tcPlane, closeCam, { flip: true, anchor: first.meta });
   check("Inverter lado mantém alvo, distância e orthoSize",
     nearVec(flipped.meta.target, first.meta.target) &&
     near(flipped.camera.position.x, 5 - first.meta.distance) &&
-    flipped.camera.orthoSize === 18);
+    flipped.camera.orthoSize === 4.5);
 }
 
 // 5) cloneCamera preserva campos válidos sem vazar referências
 {
   const orig = {
     position: { x: 1, y: 2, z: 3 },
-    quaternion: { x: 0, y: 0, z: 0, w: 1 },
+    quaternion: { x: 0, y: 1, z: 0, w: 0 },
     projectionType: "perspective",
     fieldOfView: 45,
   };

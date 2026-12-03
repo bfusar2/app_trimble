@@ -358,4 +358,18 @@ await test("Base64 pesado é rejeitado pelo tamanho estimado sem alocar string d
   }
 });
 
+await test("onDownloadProgress é repassado para download", async () => {
+  const seen = [];
+  const cb = (info) => seen.push(info);
+  const source = createModelSource({
+    download: async (_model, _signal, onProgress) => {
+      onProgress?.({ loaded: 50, total: 100, mbPerSec: 1.5 });
+      return ifc("progress");
+    },
+  });
+  await source.get(model(), "project", { onDownloadProgress: cb });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].loaded, 50);
+});
+
 console.log(checks + " verificações passaram.");

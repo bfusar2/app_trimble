@@ -44,7 +44,7 @@ export function createModelSource({ getLoadedModel, getMetadata, download, onSta
   }
 
   return {
-    async get(model, projectId, { signal } = {}) {
+    async get(model, projectId, { signal, onDownloadProgress = null } = {}) {
       signal?.throwIfAborted();
       const key = keyOf(model, projectId);
       if (key && cache.has(key)) {
@@ -99,7 +99,7 @@ export function createModelSource({ getLoadedModel, getMetadata, download, onSta
 
       onStatus("download", model);
       signal?.throwIfAborted();
-      const buffer = await waitFor(download(model, signal), signal);
+      const buffer = await waitFor(download(model, signal, onDownloadProgress), signal);
       assertIfcSize(buffer?.byteLength, maxFileBytes);
       const header = buffer instanceof ArrayBuffer ? new Blob([new Uint8Array(buffer, 0, Math.min(256, buffer.byteLength))]) : null;
       if (!header || !await waitFor(isIfc(header), signal)) {

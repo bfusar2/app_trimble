@@ -22,13 +22,13 @@ const vec3 = (p) => {
 const validQuat = (q) => q && [q.x, q.y, q.z, q.w].every(Number.isFinite);
 
 /**
- * Converte matriz de rotação 3x3 com colunas [right, up, back] (det = +1)
+ * Converte matriz de rotação 3x3 com colunas [c0, c1, c2] (det = +1)
  * para quaternion unitário { x, y, z, w } usando o método de Shepperd.
  */
-export function matrixToQuaternion(right, up, back) {
-  const m00 = right[0], m01 = up[0], m02 = back[0];
-  const m10 = right[1], m11 = up[1], m12 = back[1];
-  const m20 = right[2], m21 = up[2], m22 = back[2];
+export function matrixToQuaternion(c0, c1, c2) {
+  const m00 = c0[0], m01 = c1[0], m02 = c2[0];
+  const m10 = c0[1], m11 = c1[1], m12 = c2[1];
+  const m20 = c0[2], m21 = c1[2], m22 = c2[2];
   const trace = m00 + m11 + m22;
   let x, y, z, w;
   if (trace > 0) {
@@ -98,9 +98,11 @@ export function cloneCamera(cam) {
 
 /**
  * Calcula a câmera ortogonal posicionada de frente para o plano da tesoura.
+ * Na API real do Trimble Connect, o eixo +Z do quaternion aponta na direção da visão (lookAt - position)
+ * e o eixo +Y aponta para cima (upDirection).
  * - tcPlane: { positionX, positionY, positionZ (mm), directionX, directionY, directionZ }
- * - flip=false (padrão): observador em +normal olhando para -normal (sentido padrão da profundidade).
- * - flip=true: observador em -normal olhando para +normal.
+ * - flip=false (padrão): olha no sentido da tesoura/profundidade (-normal), observador em +normal.
+ * - flip=true: olha para +normal, observador em -normal.
  */
 export function computeSectionCamera(tcPlane, currentCamera = null, { flip = false, anchor = null } = {}) {
   if (!tcPlane) throw new Error("Plano de corte ausente.");
@@ -110,9 +112,10 @@ export function computeSectionCamera(tcPlane, currentCamera = null, { flip = fal
 
   const n = plane.normal;
   const up = plane.v;
-  const back = flip ? [-n[0], -n[1], -n[2]] : [n[0], n[1], n[2]];
-  const right = norm(cross(up, back));
-  const quaternion = matrixToQuaternion(right, up, back);
+  const fwd = flip ? [n[0], n[1], n[2]] : [-n[0], -n[1], -n[2]];
+  const col0 = norm(cross(up, fwd));
+  const right = norm(cross(fwd, up));
+  const quaternion = matrixToQuaternion(col0, up, fwd);
 
   let target;
   let distance;
@@ -133,27 +136,20 @@ export function computeSectionCamera(tcPlane, currentCamera = null, { flip = fal
       ];
       let resolved = false;
       if (validQuat(currentCamera?.quaternion)) {
-        const fwd = rotateVecByQuaternion([0, 0, -1], currentCamera.quaternion);
-        const denom = dot(fwd, n);
+        const fwdCur = rotateVecByQuaternion([0, 0, 1], currentCamera.quaternion);
+        const denom = dot(fwdCur, n);
         if (Math.abs(denom) > 0.1) {
           const t = -signedDist / denom;
           if (t > 0.1 && t <= Math.max(Math.abs(signedDist) * 4, 200)) {
-            target = [camPos[0] + fwd[0] * t, camPos[1] + fwd[1] * t, camPos[2] + fwd[2] * t];
+            target = [camPos[0] + fwdCur[0] * t, camPos[1] + fwdCur[1] * t, camPos[2] + fwdCur[2] * t];
             distance = t;
             resolved = true;
           }
         }
       }
       if (!resolved) {
-        const lookAt = vec3(currentCamera?.lookAt);
-        if (lookAt) {
-          const ld = (lookAt[0] - point[0]) * n[0] + (lookAt[1] - point[1]) * n[1] + (lookAt[2] - point[2]) * n[2];
-          target = [lookAt[0] - ld * n[0], lookAt[1] - ld * n[1], lookAt[2] - ld * n[2]];
-          distance = Math.max(Math.hypot(camPos[0] - lookAt[0], camPos[1] - lookAt[1], camPos[2] - lookAt[2]), 1);
-        } else {
-          target = projOnPlane;
-          distance = Math.max(Math.abs(signedDist), 10);
-        }
+        target = projOnPlane;
+        distance = Math.max(Math.abs(signedDist), 10);
       }
     } else {
       target = [...point];
@@ -176,10 +172,11 @@ export function computeSectionCamera(tcPlane, currentCamera = null, { flip = fal
     }
   }
 
+  const camDist = Math.max(distance, 10);
   const position = {
-    x: target[0] + back[0] * distance,
-    y: target[1] + back[1] * distance,
-    z: target[2] + back[2] * distance,
+    x: target[0] - fwd[0] * camDist,
+    y: target[1] - fwd[1] * camDist,
+    z: target[2] - fwd[2] * camDist,
   };
 
   return {
@@ -189,6 +186,6 @@ export function computeSectionCamera(tcPlane, currentCamera = null, { flip = fal
       projectionType: "ortho",
       orthoSize,
     },
-    meta: { target, distance, orthoSize, right, up, back, flip },
+    meta: { target, distance: camDist, orthoSize, right, up, fwd, flip },
   };
 }
