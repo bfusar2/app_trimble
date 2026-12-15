@@ -36,6 +36,10 @@ export function* generateDxf2000Chunks(ordered, ctx) {
   const head = crlf(HEAD)
     .replace("@@EXTMIN10@@", num(extents.minX)).replace("@@EXTMIN20@@", num(extents.minY))
     .replace("@@EXTMAX10@@", num(extents.maxX)).replace("@@EXTMAX20@@", num(extents.maxY))
+    // Vista inicial centrada na extensão, com folga de 10% (41 = 1,34 é a proporção da vista).
+    .replace("@@VIEWCTR12@@", num((extents.minX + extents.maxX) / 2))
+    .replace("@@VIEWCTR22@@", num((extents.minY + extents.maxY) / 2))
+    .replace("@@VIEWHEIGHT@@", num(1.1 * Math.max(extents.maxY - extents.minY, (extents.maxX - extents.minX) / 1.34) || 1))
     .replace("@@HANDSEED@@", seed).replace("@@INSUNITS@@", units === "m" ? 6 : 4);
   chunk += head;
 

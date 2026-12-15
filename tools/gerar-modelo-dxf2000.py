@@ -55,7 +55,29 @@ for var, codes in (("$EXTMIN", ("10", "20")), ("$EXTMAX", ("10", "20"))):
         k = head.index(f"{code}\n", i)
         e = head.index("\n", k + len(code) + 1)
         head = head[:k] + f"{code}\n@@{var[1:]}{code}@@" + head[e:]
+    # Z da extensão: o ezdxf grava 1e+20/-1e+20 (extensão vazia); o desenho é plano, Z = 0.
+    key = f"9\n{var}\n"
+    i = head.index(key) + len(key)
+    k = head.index("30\n", i)
+    e = head.index("\n", k + 3)
+    head = head[:k] + "30\n0.0" + head[e:]
 head = replace_group(head, "$HANDSEED", "5", "@@HANDSEED@@")
+
+
+def replace_after(src, anchor, code, token):
+    """Troca o valor do primeiro grupo `code` depois de `anchor` (os pares estão alinhados)."""
+    i = src.index(anchor)
+    k = src.index(f"\n{code}\n", i) + 1
+    e = src.index("\n", k + len(code) + 1)
+    return src[:k] + f"{code}\n{token}" + src[e:]
+
+
+# Vista inicial (*Active) no meio do desenho: sem isso o CAD abre olhando a origem e, com
+# coordenadas UTM, o desenho parece vazio até um "Zoom Extents".
+vport = "AcDbViewportTableRecord\n"
+head = replace_after(head, vport, "12", "@@VIEWCTR12@@")
+head = replace_after(head, vport, "22", "@@VIEWCTR22@@")
+head = replace_after(head, vport, "40", "@@VIEWHEIGHT@@")
 head = replace_group(head, "$INSUNITS", "70", "@@INSUNITS@@")
 
 out = (
