@@ -139,6 +139,7 @@ Com o servidor local rodando, abra no navegador:
 - `test/profundidade.html` — geometria da vista, limites de profundidade, sentido e projeção;
 - `test/profundidade-ifc.html` — corte e vista com IFC real, seleção e DXF, com comparação visual.
 - `node test/hidden.mjs` — linhas ocultas: cobertura por faces, tampa do corte, vazios, mm e m, camada tracejada no DXF e `cutModel` com modelo simulado;
+- `node test/hidden-extra.mjs` — linhas ocultas em plano vertical e inclinado, sentido +1/-1, espelhamento, coordenadas UTM grandes em mm, cilindros, faces de perfil e quase de perfil;
 - `test/lote.html` — vários IFCs, cache, cancelamento e falhas, com o Trimble simulado;
 - `test/pontos-dxf.html` — pontos marcados no DXF (com e sem alinhamento, em mm e m, nomes do Coordenadas CSV);
 - `test/coordenadas.html` — CSV, nomes e desenho dos pontos do Coordenadas CSV.
