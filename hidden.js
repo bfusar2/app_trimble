@@ -221,6 +221,9 @@ export function createOcclusionScene(plane, { depth, direction = -1, scale = 100
       const len = Math.hypot(dx, dy);
       if (len <= 1e-9) return;
       iv.length = 0;
+      // Cobertura menor que TOL é ruído, a não ser que seja a aresta inteira (aresta curta).
+      const whole = TOL * 1e-3 / len;
+      const counts = (a, b) => (b - a) * len >= TOL || (a <= whole && b >= 1 - whole);
       const minX = Math.min(ax, bx) - IN_TOL, maxX = Math.max(ax, bx) + IN_TOL;
       const minY = Math.min(ay, by) - IN_TOL, maxY = Math.max(ay, by) + IN_TOL;
 
@@ -241,7 +244,7 @@ export function createOcclusionScene(plane, { depth, direction = -1, scale = 100
         if (!clip(-(tA - ad) - DEPTH_TOL, -(tSlope - dd))) return;
         // só vale onde o triângulo existe depois do plano
         if (!clip(tA + TOL, tSlope)) return;
-        if ((lim[1] - lim[0]) * len >= TOL) iv.push(lim[0], lim[1]);
+        if (counts(lim[0], lim[1])) iv.push(lim[0], lim[1]);
       });
 
       capGrid.forEach(minX, minY, maxX, maxY, (gi) => {
@@ -249,7 +252,7 @@ export function createOcclusionScene(plane, { depth, direction = -1, scale = 100
         lim[0] = 0; lim[1] = 1;
         if (!clip(ad - DEPTH_TOL, dd)) return;
         const lo = lim[0], hi = lim[1];
-        if ((hi - lo) * len < TOL) return;
+        if (!counts(lo, hi)) return;
         const loops = groups[gi].loops;
         const ts = [lo, hi];
         for (const L of loops) {
@@ -265,7 +268,7 @@ export function createOcclusionScene(plane, { depth, direction = -1, scale = 100
         }
         ts.sort((p, q) => p - q);
         for (let k = 0; k + 1 < ts.length; k++) {
-          if ((ts[k + 1] - ts[k]) * len < TOL) continue;
+          if (!counts(ts[k], ts[k + 1])) continue;
           const tm = (ts[k] + ts[k + 1]) / 2;
           if (insideCap(loops, ax + dx * tm, ay + dy * tm)) iv.push(ts[k], ts[k + 1]);
         }
@@ -281,7 +284,9 @@ export function createOcclusionScene(plane, { depth, direction = -1, scale = 100
         if (pairs[k][0] <= last[1] + gap) { if (pairs[k][1] > last[1]) last[1] = pairs[k][1]; }
         else merged.push(pairs[k].slice());
       }
-      const kept = merged.filter(([a, b]) => (b - a) * len >= MIN_HIDDEN);
+      // Trecho oculto curto demais vira visível, exceto quando cobre a aresta inteira
+      // (aresta curta, como o lado de um furo pequeno tesselado, toda atrás de outra peça).
+      const kept = merged.filter(([a, b]) => (b - a) * len >= MIN_HIDDEN || (a <= whole && b >= 1 - whole));
       const emit = (out, t0, t1) => {
         if ((t1 - t0) * len > TOL * 1e-3) out.push(ax + dx * t0, ay + dy * t0, ax + dx * t1, ay + dy * t1);
       };
@@ -337,12 +342,14 @@ export function createOcclusionScene(plane, { depth, direction = -1, scale = 100
         const q2 = Math.abs((against[o + 2] - ax) * dy - (against[o + 3] - ay) * dx) / len;
         if (q1 > IN_TOL || q2 > IN_TOL) return;
         const lo = Math.max(0, Math.min(p1, p2)), hi = Math.min(len, Math.max(p1, p2));
-        if (hi > lo) cover.push([lo, hi]);
+        // Vizinho que só toca na ponta (polígono de lados curtos) dá sobreposição ~0 por arredondamento: ignora.
+        if (hi - lo > TOL * 1e-3) cover.push([lo, hi]);
       });
       cover.sort((p, q) => p[0] - q[0]);
       let cur = 0;
+      // Sobras curtas da subtração são descartadas; o segmento inteiro (não coberto) fica mesmo se for curto.
       const emit = (a, b) => {
-        if (b - a >= MIN_HIDDEN) out.push(ax + dx * a / len, ay + dy * a / len, ax + dx * b / len, ay + dy * b / len);
+        if (b - a >= MIN_HIDDEN || (a <= 0 && b >= len)) out.push(ax + dx * a / len, ay + dy * a / len, ax + dx * b / len, ay + dy * b / len);
       };
       for (const [lo, hi] of cover) {
         if (lo > cur) emit(cur, lo);

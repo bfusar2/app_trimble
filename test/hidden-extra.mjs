@@ -208,5 +208,15 @@ check("Referência em planta: oculto 6 m e visível 10 m", near(ref.hid(1), 6, 5
   check("Grade: peça sob lajes grandes oculta", r.vis(41) === 0 && near(r.hid(41), 4, 1e-3), `${r.vis(41)} / ${r.hid(41)}`);
 }
 
+// 12) Arestas curtas (< 2 mm): parafuso de raio 5 mm tesselado em 32 lados (lado ~1 mm).
+{
+  const bolt = transform(cylinder("z", [0, 0], 0.005, -3, -1), (x, y, z) => [x + 2, y + 2, z]);
+  const circ = 2 * 32 * 0.005 * Math.sin(Math.PI / 32) * 1000; // perímetro em mm
+  const alone = run(planPlane, [bolt], { scale: 1000 });
+  check("Aresta curta isolada continua visível", near(alone.vis(0), circ, 0.05) && alone.hid(0) === 0, `${alone.vis(0)} / ${alone.hid(0)} (esperado ${circ})`);
+  const covered = run(planPlane, [box([0, 0, -0.9], [4, 4, -0.5]), bolt], { scale: 1000 });
+  check("Aresta curta sob a laje fica oculta, não visível", covered.vis(1) === 0 && near(covered.hid(1), circ, 0.05), `${covered.vis(1)} / ${covered.hid(1)} (esperado ${circ})`);
+}
+
 console.log(failures ? `\n${failures} verificação(ões) falharam.` : "\nTodas as verificações adicionais de linhas ocultas passaram.");
 process.exit(failures ? 1 : 0);
