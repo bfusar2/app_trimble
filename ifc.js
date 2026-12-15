@@ -3,7 +3,7 @@
 // Aqui tudo é convertido para o padrão IFC/Trimble: metros, eixo Z para cima.
 
 const V = new URL(import.meta.url).search;
-const [{ sliceMesh, chainSegments }, { canonGuid }, { projectMeshDepth }, { hatch, gridLines }, { createOcclusionScene }] = await Promise.all([
+const [{ sliceMesh, chainSegments }, { canonGuid }, { projectMeshDepth }, { hatch, hatchBoundaries, gridLines }, { createOcclusionScene }] = await Promise.all([
   import(`./section.js${V}`), import(`./guid.js${V}`), import(`./depth.js${V}`), import(`./drawing.js${V}`),
   import(`./hidden.js${V}`),
 ]);
@@ -186,7 +186,7 @@ export function sampleBoxes(model, limit = 40, { onProgress = null } = {}) {
  * hiddenLines: separa a vista em visível (viewSegmentsByType) e oculta por outras faces ou
  * por peças cortadas (hiddenSegmentsByType). Só considera os elementos lidos neste modelo.
  */
-export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth = 0, direction = -1, grid = false, hatching = false, hiddenLines = false, onProgress = null } = {}) {
+export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth = 0, direction = -1, grid = false, hatching = false, hatchNative = false, hiddenLines = false, onProgress = null } = {}) {
   if (!Number.isFinite(depth) || depth < 0) throw new Error("Informe uma profundidade válida, maior ou igual a zero.");
   if (direction !== -1 && direction !== 1) throw new Error("Sentido da profundidade inválido.");
   const result = new Map();
@@ -261,11 +261,14 @@ export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth
     for (const [type, segs] of resolved.hiddenByType) if (segs.length) hiddenViews.set(type, segs);
   }
   if (hatching && pieces.size && onProgress) onProgress({ phase: "hatch", pieces: pieces.size });
-  const hatchLines = [...pieces.values()].flatMap(segs => hatch(chainSegments(segs, .0005*scale), .1*scale));
+  // hatchNative: um contorno por peça para o HATCH do CAD, em vez de linhas a 45°.
+  const hatchLines = hatchNative ? [] : [...pieces.values()].flatMap(segs => hatch(chainSegments(segs, .0005*scale), .1*scale));
+  const hatchPieces = hatchNative
+    ? [...pieces.values()].map(segs => hatchBoundaries(chainSegments(segs, .0005*scale))).filter(Boolean) : [];
   pieces.clear();
   return {
     gridLines: grid ? gridLines(model, plane, scale, filterGuids && (id => filterGuids.has(canonGuid(model.guidOf(id))))) : [],
-    hatchLines,
+    hatchLines, hatchPieces,
     segmentsByType: result, viewSegmentsByType: views, hiddenSegmentsByType: hiddenViews, elementCount: elements.size,
     sectionElementCount: sectionElements.size, viewElementCount: viewElements.size,
   };

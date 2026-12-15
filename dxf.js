@@ -1,5 +1,10 @@
-// Gerador DXF (formato R12, ASCII) — abre em AutoCAD, BricsCAD, ZWCAD, LibreCAD, QCAD etc.
+// Gerador DXF — abre em AutoCAD, BricsCAD, ZWCAD, LibreCAD, QCAD etc.
 // No AutoCAD: abrir o .dxf e "Salvar como" .dwg.
+// Formato R12 (ASCII) por padrão; com hachura nativa (itens { hatch: [...] }) sai em DXF 2000,
+// o primeiro que tem a entidade HATCH (dxf2000.js).
+
+const V = new URL(import.meta.url).search;
+const { generateDxf2000Chunks } = await import(`./dxf2000.js${V}`);
 
 // Cores ACI por tipo de elemento; o resto recebe cores de uma lista fixa.
 const KNOWN_COLORS = {
@@ -17,7 +22,8 @@ const FALLBACK = [10, 50, 90, 130, 170, 210, 250, 20, 60, 100, 140, 180, 220];
 const isOcult = (name) => name.toUpperCase().endsWith("_OCULTA");
 const isView = (name) => name.toUpperCase().endsWith("_VISTA");
 // Quanto menor, mais cedo no arquivo e mais ao fundo no CAD: oculta, vista, corte.
-const drawRank = (name) => (isOcult(name) ? 0 : isView(name) ? 1 : 2);
+// A hachura nativa fica atrás das linhas de vista e de corte.
+const drawRank = (name) => (isOcult(name) ? 0 : isView(name) ? 1 : name.toUpperCase() === "HACHURA" ? 1.5 : 2);
 
 const safeLayer = (name) => String(name).replace(/[<>/\\":;?*|=,]/g, "_").slice(0, 255) || "0";
 const CHUNK_CHARS = 64 * 1024;
@@ -39,6 +45,11 @@ export function countLayerItems(layerData) {
   });
   return count;
 }
+
+const layerColor = (name, index) => {
+  const base = name.toUpperCase();
+  return base.endsWith("_VISTA") || base.endsWith("_OCULTA") ? 8 : KNOWN_COLORS[base] ?? FALLBACK[index % FALLBACK.length];
+};
 
 function countEntities(layers) {
   let total = 0;
@@ -66,13 +77,13 @@ export function buildDxfBlob(layers, options = {}) {
 }
 
 /** Versão assíncrona que cede o event loop periodicamente para não travar a interface. */
-export async function buildDxfBlobAsync(layers, { units = "mm", signal = null, onProgress = null } = {}) {
+export async function buildDxfBlobAsync(layers, { units = "mm", signal = null, onProgress = null, version = "auto" } = {}) {
   signal?.throwIfAborted();
   const parts = [];
   const total = countEntities(layers);
   let done = 0;
   let lastYield = Date.now();
-  for (const part of generateDxfChunks(layers, { units, onEntity: () => { done++; } })) {
+  for (const part of generateDxfChunks(layers, { units, version, onEntity: () => { done++; } })) {
     signal?.throwIfAborted();
     parts.push(new Blob([part]));
     if (Date.now() - lastYield >= 50) {
@@ -86,7 +97,8 @@ export async function buildDxfBlobAsync(layers, { units = "mm", signal = null, o
   return new Blob(parts, { type: "application/dxf" });
 }
 
-function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
+/** "auto": DXF 2000 só se houver hachura nativa; "r12" ou "r2000" forçam o formato. */
+function* generateDxfChunks(layers, { units = "mm", onEntity = null, version = "auto" } = {}) {
   const num = (x) => (Math.round(x * 1e4) / 1e4).toString();
   let chunk = "";
   const g = (code, value) => {
@@ -95,6 +107,7 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
 
   // Extensão do desenho (ajuda o CAD a dar zoom no lugar certo)
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let hasHatch = false;
   for (const layerData of layers.values()) {
     forEachLayerPart(layerData, (part) => {
       if (part.packed) {
@@ -109,7 +122,8 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
         }
       } else {
         for (const l of part) {
-          for (const [x, y] of l.points) {
+          if (l.hatch) hasHatch = true;
+          for (const [x, y] of l.hatch ? l.hatch.flatMap((p) => p.points) : l.points) {
             if (x < minX) minX = x;
             if (y < minY) minY = y;
             if (x > maxX) maxX = x;
@@ -120,6 +134,17 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
     });
   }
   if (!isFinite(minX)) minX = minY = maxX = maxY = 0;
+
+  if (version === "r2000" || (version === "auto" && hasHatch)) {
+    // Camadas _OCULTA e _VISTA primeiro: o corte (colorido) fica por cima das linhas de vista.
+    const ordered = [...layers].sort((a, b) => drawRank(a[0]) - drawRank(b[0]));
+    yield* generateDxf2000Chunks(ordered, {
+      units, onEntity, forEachLayerPart, safeLayer, layerColor, isOcult,
+      extents: { minX, minY, maxX, maxY }, entityCount: countEntities(layers),
+      num, hatchStep: (units === "m" ? 0.1 : 100),
+    });
+    return;
+  }
 
   // HEADER
   g(0, "SECTION"); g(2, "HEADER");
@@ -145,10 +170,7 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
     g(0, "LAYER"); g(2, name); g(70, 0); g(62, color); g(6, isOcult(name) ? "HIDDEN" : "CONTINUOUS");
   };
   layerDef("0", 7);
-  names.forEach((name, i) => {
-    const base = name.toUpperCase();
-    layerDef(name, base.endsWith("_VISTA") || base.endsWith("_OCULTA") ? 8 : KNOWN_COLORS[base] ?? FALLBACK[i % FALLBACK.length]);
-  });
+  names.forEach((name, i) => layerDef(name, layerColor(name, i)));
   g(0, "ENDTAB");
   g(0, "ENDSEC");
 
@@ -190,8 +212,9 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
           if (chunk.length >= CHUNK_CHARS) { yield chunk; chunk = ""; }
         }
       } else {
-        for (const { points, closed, text, height, point, circle } of part) {
+        for (const { points, closed, text, height, point, circle, hatch } of part) {
           onEntity?.();
+          if (hatch) continue; // hachura nativa só existe no DXF 2000
           if (text) {
             g(0, "TEXT"); g(8, layer); g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0);
             g(40, num(height)); g(1, String(text).replace(/[\r\n]/g, " "));

@@ -52,6 +52,24 @@ Os pontos usam a mesma projeção 2D comum do visualizador usada pelos IFCs alin
 projetados no plano do corte: todos entram, mesmo fora da faixa de profundidade. O **Log** mostra
 a distância de cada ponto ao plano. Os pontos ainda não entram no **Corte DXF Local**.
 
+### Hachura do CAD (HATCH)
+
+Com **Hachurar peças cortadas** e **Hachura do CAD (ANSI31, gera DXF 2000)** (ambas ligadas por padrão),
+cada peça cortada vira **um objeto `HATCH`** na camada `HACHURA`, com o padrão `ANSI31` do AutoCAD
+(linhas a 45°, 100 mm de distância; 0,1 m com DXF em metros). No AutoCAD dá para trocar padrão, escala
+e cor como em qualquer hachura. Furos e ilhas da mesma peça são mantidos (estilo normal, par/ímpar).
+A hachura fica atrás das linhas de vista e de corte e não é associativa (não acompanha o contorno
+se você editar a polilinha).
+
+Para ter `HATCH`, o arquivo inteiro sai em **DXF 2000 (AC1015)**, e não em R12. O formato 2000 usa
+`LWPOLYLINE` e, na medição com 300 paredes cortadas, o arquivo ficou cerca de 5x menor (196 KB contra
+1032 KB) e mais rápido de gerar, porque cada peça deixa de gerar dezenas de linhas. Sem a hachura, o
+mesmo desenho em 2000 também fica menor (74 KB contra 92 KB). Desmarque a opção para voltar às linhas
+soltas em DXF R12, que programas mais antigos leem. Textos com acento saem como `\U+XXXX`, que o CAD
+lê como Unicode. A estrutura fixa do arquivo (cabeçalho, tabelas, OBJECTS) vem de
+`dxf2000-template.js`, gerado por `tools/gerar-modelo-dxf2000.py`. O **Corte DXF Local** ainda não usa
+`HATCH`.
+
 ### Por que DXF e não DWG?
 DWG é um formato fechado da Autodesk e não existe gerador gratuito que rode no navegador.
 O DXF abre direto no AutoCAD, BricsCAD, ZWCAD, QCAD etc. Para ter DWG:
@@ -113,7 +131,8 @@ no CAD se precisar. Desmarcando a opção, todas as linhas ficam em `_VISTA`, co
 | `depth.js` | Projeção de arestas e contornos na faixa de profundidade |
 | `hidden.js` | Separa linhas visíveis e ocultas (camadas `_VISTA` e `_OCULTA`) |
 | `drawing.js` | Hachuras a 45° e eixos IFC (`IfcGrid`) |
-| `dxf.js` | Gerador do arquivo DXF |
+| `dxf.js` | Gerador do arquivo DXF (R12; escolhe DXF 2000 quando há hachura nativa) |
+| `dxf2000.js`, `dxf2000-template.js` | Escritor DXF 2000 com `HATCH` e a estrutura fixa do arquivo |
 | `trimble-job.js` | Exportação da configuração do corte para o Corte DXF Local |
 | `manifest.json` | Registro da extensão no Trimble Connect |
 | `test/` | IFC de teste e páginas que rodam os testes sem o Trimble |
@@ -138,6 +157,7 @@ Com o servidor local rodando, abra no navegador:
 - `test/teste.html` — corte completo do IFC de exemplo.
 - `test/profundidade.html` — geometria da vista, limites de profundidade, sentido e projeção;
 - `test/profundidade-ifc.html` — corte e vista com IFC real, seleção e DXF, com comparação visual.
+- `node test/dxf2000.mjs` e `python3 test/validar_dxf2000.py` — DXF 2000 com HATCH (estrutura, handles, tabelas; o Python valida com o ezdxf);
 - `node test/hidden.mjs` — linhas ocultas: cobertura por faces, tampa do corte, vazios, mm e m, camada tracejada no DXF e `cutModel` com modelo simulado;
 - `node test/hidden-extra.mjs` — linhas ocultas em plano vertical e inclinado, sentido +1/-1, espelhamento, coordenadas UTM grandes em mm, cilindros, faces de perfil e quase de perfil;
 - `test/lote.html` — vários IFCs, cache, cancelamento e falhas, com o Trimble simulado;

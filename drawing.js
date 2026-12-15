@@ -29,6 +29,27 @@ export function hatch(lines, step) {
   return result;
 }
 
+// Contornos de uma peça cortada para a hachura nativa do CAD (HATCH): só laços fechados.
+// outer marca o laço que não está dentro de outro; o CAD aplica o estilo normal (par/ímpar)
+// e por isso vazios e ilhas dentro da mesma peça continuam como na hachura por linhas.
+export function hatchBoundaries(lines) {
+  const loops = lines.filter(l => l.closed && l.points.length >= 3).map(l => l.points);
+  const inside = (p, poly) => {
+    let odd = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const a = poly[i], b = poly[j];
+      if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])) odd = !odd;
+    }
+    return odd;
+  };
+  const paths = loops.map((points, i) => {
+    // Fica dentro de outro laço quando seus dois primeiros vértices estão dentro dele.
+    const outer = !loops.some((other, j) => j !== i && inside(points[0], other) && inside(points[1], other));
+    return { points, outer };
+  });
+  return paths.length ? { hatch: paths } : null;
+}
+
 const dot = (a,b) => a.reduce((sum,v,i) => sum + v*b[i],0);
 const cross = (a,b) => [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 const unit = a => a.map(v => v/Math.hypot(...a));
