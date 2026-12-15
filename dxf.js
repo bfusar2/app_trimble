@@ -22,8 +22,9 @@ const FALLBACK = [10, 50, 90, 130, 170, 210, 250, 20, 60, 100, 140, 180, 220];
 const isOcult = (name) => name.toUpperCase().endsWith("_OCULTA");
 const isView = (name) => name.toUpperCase().endsWith("_VISTA");
 // Quanto menor, mais cedo no arquivo e mais ao fundo no CAD: oculta, vista, corte.
-// A hachura nativa fica atrás das linhas de vista e de corte.
-const drawRank = (name) => (isOcult(name) ? 0 : isView(name) ? 1 : name.toUpperCase() === "HACHURA" ? 1.5 : 2);
+const drawRank = (name) => (isOcult(name) ? 0 : isView(name) ? 1 : 2);
+// No DXF 2000 a hachura nativa (HATCH) fica atrás das linhas de vista e de corte; o R12 não muda.
+const drawRank2000 = (name) => (name.toUpperCase() === "HACHURA" ? 1.5 : drawRank(name));
 
 const safeLayer = (name) => String(name).replace(/[<>/\\":;?*|=,]/g, "_").slice(0, 255) || "0";
 const CHUNK_CHARS = 64 * 1024;
@@ -137,7 +138,7 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null, version = "
 
   if (version === "r2000" || (version === "auto" && hasHatch)) {
     // Camadas _OCULTA e _VISTA primeiro: o corte (colorido) fica por cima das linhas de vista.
-    const ordered = [...layers].sort((a, b) => drawRank(a[0]) - drawRank(b[0]));
+    const ordered = [...layers].sort((a, b) => drawRank2000(a[0]) - drawRank2000(b[0]));
     yield* generateDxf2000Chunks(ordered, {
       units, onEntity, forEachLayerPart, safeLayer, layerColor, isOcult,
       extents: { minX, minY, maxX, maxY }, entityCount: countEntities(layers),
