@@ -602,7 +602,7 @@ async function generate() {
       units: $("opt-units").value, depth: Number($("opt-depth").value),
       direction: $("opt-depth-reverse").checked ? 1 : -1,
       grid: $("opt-grid").checked, hatching: $("opt-hatch").checked,
-      hiddenLines: $("opt-hidden").checked,
+      hiddenLines: $("opt-hidden").checked, hatchNative: $("opt-hatch-native").checked,
     };
     const includePoints = EMBEDDED && $("opt-points").checked;
     if (!$("opt-depth").value.trim() || !Number.isFinite(opts.depth) || opts.depth < 0) {

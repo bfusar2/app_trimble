@@ -8,7 +8,7 @@ function packPolylines(lines, transfer) {
   let totalPoints = 0;
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
-    if (l.text || l.point || l.circle) return lines;
+    if (l.text || l.point || l.circle || l.hatch) return lines;
     totalPoints += l.points.length;
   }
   const coords = new Float64Array(totalPoints * 2);
@@ -62,6 +62,7 @@ self.onmessage = async ({ data: { id, method, args } }) => {
       }
       if (cut.gridLines.length) layers.set("EIXOS", packPolylines(cut.gridLines, transfer));
       if (cut.hatchLines.length) layers.set("HACHURA", packPolylines(cut.hatchLines, transfer));
+      else if (cut.hatchPieces.length) layers.set("HACHURA", cut.hatchPieces);
       result = {
         layers, elementCount: cut.elementCount,
         sectionElementCount: cut.sectionElementCount, viewElementCount: cut.viewElementCount,

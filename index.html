@@ -62,6 +62,8 @@
       <p class="hint">No DXF, as camadas com final _VISTA contêm as linhas visíveis da projeção em profundidade. Com a opção acima, o que está atrás de outras peças ou do material cortado vai para camadas com final _OCULTA, em linha tracejada, como no desenho técnico. Cada IFC é analisado sozinho: um IFC não esconde linhas de outro. Desmarcada, todas as linhas ficam em _VISTA.</p>
       <label class="check"><input id="opt-grid" type="checkbox" checked /> Incluir eixos IFC (grid)</label>
       <label class="check"><input id="opt-hatch" type="checkbox" checked /> Hachurar peças cortadas</label>
+      <label class="check"><input id="opt-hatch-native" type="checkbox" checked /> Hachura do CAD (ANSI31, gera DXF 2000)</label>
+      <p class="hint">Com a opção marcada, cada peça cortada vira um objeto HATCH da camada HACHURA, que pode ser editado no AutoCAD. O arquivo inteiro sai em DXF 2000 em vez de R12. Desmarque para usar linhas soltas no DXF R12, aceito por programas mais antigos.</p>
       <label class="check"><input id="opt-selected" type="checkbox" /> Só objetos selecionados</label>
       <label class="check"><input id="opt-mirror" type="checkbox" /> Espelhar horizontalmente</label>
       <div id="points-option">
@@ -110,6 +112,6 @@
   </details>
 
   <!-- Ao publicar uma versão nova, aumente o número abaixo -->
-  <script type="module" src="app.js?v=15"></script>
+  <script type="module" src="app.js?v=16"></script>
 </body>
 </html>
