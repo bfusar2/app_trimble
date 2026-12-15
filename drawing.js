@@ -33,7 +33,19 @@ export function hatch(lines, step) {
 // outer marca o laço que não está dentro de outro; o CAD aplica o estilo normal (par/ímpar)
 // e por isso vazios e ilhas dentro da mesma peça continuam como na hachura por linhas.
 export function hatchBoundaries(lines) {
-  const loops = lines.filter(l => l.closed && l.points.length >= 3).map(l => l.points);
+  // Laço sem área (pontos colineares, peça esmagada) deixaria um HATCH inválido no CAD.
+  const area = (pts) => {
+    let sum = 0;
+    const oy = pts[0][1]; // relativo ao 1º vértice: coordenadas UTM grandes não perdem precisão
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) sum += (pts[j][0] - pts[i][0]) * (pts[j][1] + pts[i][1] - 2 * oy);
+    return Math.abs(sum) / 2;
+  };
+  const size = (pts) => {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const [x, y] of pts) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+    return Math.max(maxX - minX, maxY - minY);
+  };
+  const loops = lines.filter(l => l.closed && l.points.length >= 3 && area(l.points) > 1e-9 * size(l.points) ** 2).map(l => l.points);
   const inside = (p, poly) => {
     let odd = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
