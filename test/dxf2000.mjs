@@ -111,5 +111,49 @@ check("version: 'r12' ignora hachura nativa sem quebrar", /AC1009/.test(buildDxf
   check("cutModel: sem hatching não há hachura, nativa ou não", off.hatchPieces.length === 0 && off.hatchLines.length === 0);
 }
 
+// 8) R12 sem mudança: a camada HACHURA (linhas) continua na ordem em que chegou, como no v15
+{
+  const packed = { packed: true, count: 1, coords: Float64Array.from([0, 0, 1, 1]), offsets: Uint32Array.from([0, 2]), closed: Uint8Array.from([0]) };
+  const r12 = entities(buildDxf(new Map([["IFCWALL", [{ points: [[5, 5], [6, 6]] }]], ["HACHURA", packed]]), { units: "mm" }));
+  check("R12: HACHURA em linhas não muda de lugar na ordem de desenho", get(r12[0], 8)[0] === "IFCWALL" && get(r12.at(-1), 8)[0] === "HACHURA");
+}
+
+// 9) vista inicial e extensão: o CAD abre olhando o desenho, mesmo em coordenadas UTM
+{
+  const utm = buildDxf(new Map([["HACHURA", [{ hatch: [{ points: sq(7e9, 7.4e9, 4000, 2000), outer: true }] }]]]), { units: "mm" });
+  const pv = pairs(utm), i = pv.findIndex(([c, v]) => c === "2" && v === "*Active");
+  const vp = (code) => +pv.slice(i).find(([c]) => c === String(code))[1];
+  check("VPORT *Active centrada na extensão", vp(12) === 7e9 + 2000 && vp(22) === 7.4e9 + 1000, `${vp(12)} ${vp(22)}`);
+  check("VPORT *Active com altura que cabe o desenho", vp(40) >= 2000 && vp(40) * 1.34 >= 4000 && vp(40) < 5000, `${vp(40)}`);
+  check("$EXTMIN/$EXTMAX com Z = 0", /\$EXTMIN\r\n10\r\n[^\r]+\r\n20\r\n[^\r]+\r\n30\r\n0\.0\r\n/.test(utm) && /\$EXTMAX\r\n10\r\n[^\r]+\r\n20\r\n[^\r]+\r\n30\r\n0\.0\r\n/.test(utm));
+  check("Arquivo DXF 2000 só com ASCII (ANSI_1252 seguro)", !/[^\x00-\x7f]/.test(dxf));
+}
+
+// 10) camadas de vários IFCs ({ chunks }) misturando hachura nativa e polilinhas empacotadas
+{
+  const packed = { packed: true, count: 2, coords: Float64Array.from([0, 0, 1, 0, 1, 1, 5, 5, 6, 6]), offsets: Uint32Array.from([0, 3, 5]), closed: Uint8Array.from([1, 0]) };
+  const mixed = buildDxf(new Map([
+    ["HACHURA", { chunks: [[{ hatch: [{ points: sq(0, 0, 10, 10), outer: true }] }], [{ hatch: [{ points: sq(20, 0, 10, 10), outer: true }] }]] }],
+    ["IFCWALL", { chunks: [packed, [{ points: [[0, 0], [2, 2], [3, 1]] }]] }],
+  ]), { units: "mm" });
+  const em = entities(mixed);
+  check("Vários IFCs: HATCH de cada modelo e polilinhas empacotadas", em.filter(e => e.type === "HATCH").length === 2 &&
+    em.filter(e => e.type === "LWPOLYLINE").length === 2 && em.filter(e => e.type === "LINE").length === 1, em.map(e => e.type).join());
+  const hs = em.map(e => parseInt(get(e, 5)[0], 16)), sd = parseInt(/\$HANDSEED\r\n5\r\n([0-9A-F]+)\r\n/.exec(mixed)[1], 16);
+  check("Vários IFCs: handles únicos e abaixo de $HANDSEED", new Set(hs).size === hs.length && hs.every(h => h < sd));
+}
+
+// 11) hatchBoundaries: ilha dentro de vazio, laço sem área e coordenadas UTM
+{
+  const segs = (rings) => rings.flatMap(r => r.flatMap((a, i) => { const b = r[(i + 1) % r.length]; return [a[0], a[1], b[0], b[1]]; }));
+  const nested = hatchBoundaries(chainSegments(segs([sq(0, 0, 30, 30), sq(5, 5, 20, 20), sq(10, 10, 10, 10)]), 0.001));
+  check("hatchBoundaries: ilha dentro do vazio mantém os 3 laços, só 1 externo", nested.hatch.length === 3 && nested.hatch.filter(x => x.outer).length === 1);
+  const flat = hatchBoundaries([{ closed: true, points: [[0, 0], [5, 0], [10, 0]] }, { closed: true, points: sq(0, 0, 1, 1) }]);
+  check("hatchBoundaries: laço sem área é descartado", flat.hatch.length === 1);
+  check("hatchBoundaries: só laços sem área não geram hachura", hatchBoundaries([{ closed: true, points: [[0, 0], [5, 5], [10, 10]] }]) === null);
+  const big = hatchBoundaries([{ closed: true, points: sq(7e9, 7.4e9, 200, 200) }, { closed: true, points: sq(7e9 + 50, 7.4e9 + 50, 100, 100) }]);
+  check("hatchBoundaries: coordenadas UTM em mm", big.hatch.length === 2 && big.hatch.filter(x => x.outer).length === 1);
+}
+
 console.log(failures ? `\n${failures} verificação(ões) falharam.` : "\nTodas as verificações do DXF 2000 passaram.");
 process.exit(failures ? 1 : 0);
