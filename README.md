@@ -61,7 +61,7 @@ O DXF abre direto no AutoCAD, BricsCAD, ZWCAD, QCAD etc. Para ter DWG:
 ### Limitações
 - Só modelos **IFC** (RVT, SKP, DWG 3D etc. precisam ser exportados como IFC antes).
 - Corta com **um plano** por vez (a tesoura de plano; caixa de corte ainda não).
-- A vista em profundidade projeta contornos e arestas, sem remover linhas ocultas entre objetos: elementos sobrepostos podem aparecer juntos no DXF.
+- Linhas ocultas só consideram os elementos do mesmo IFC (cada arquivo é lido isoladamente para poupar memória): um IFC não esconde linhas de outro. Com **Só objetos selecionados**, só os selecionados escondem linhas. O **Corte DXF Local** ainda não separa linhas ocultas.
 
 ### Profundidade do corte
 
@@ -81,6 +81,24 @@ Os contornos da vista ficam em camadas separadas com sufixo `_VISTA`, em cinza,
 para facilitar ligar/desligar a projeção no CAD. As contagens de corte e vista podem
 incluir o mesmo elemento; o total conta cada elemento uma vez por modelo.
 
+### Linhas ocultas (desenho técnico)
+
+Com **Linhas ocultas tracejadas** (ligado por padrão), a vista deixa de tratar todas as
+linhas como iguais. A câmera fica sobre a tesoura e olha para dentro da faixa de
+profundidade; cada trecho de linha é comparado com o que está mais perto dela:
+
+- **`<TIPO>_VISTA`** (cinza, contínua): trechos visíveis;
+- **`<TIPO>_OCULTA`** (cinza, tipo de linha `HIDDEN`, tracejada): trechos atrás de outra face
+  ou **dentro do material cortado** (a peça cortada tem "tampa" no plano, então o que está
+  embutido nela, como um pilar dentro de parede, é oculto; vazios do contorno ficam visíveis);
+- camadas de corte (`IFCWALL`, …): sem mudança, sempre contínuas.
+
+A linha oculta que coincide com uma visível (a base de uma caixa sob o seu topo, por exemplo)
+não é repetida, e a parte do elemento que está antes da tesoura não esconde nada, pois foi
+cortada. As tolerâncias são de 1 mm (coincidência) e 2 mm (profundidade). O tracejado tem
+traço de 200 mm e vão de 100 mm no desenho (2 mm e 1 mm no papel em 1:100); ajuste `LTSCALE`
+no CAD se precisar. Desmarcando a opção, todas as linhas ficam em `_VISTA`, como antes.
+
 ## Arquivos
 
 | Arquivo | Para que serve |
@@ -93,6 +111,7 @@ incluir o mesmo elemento; o total conta cada elemento uma vez por modelo.
 | `model-source.js` | Reaproveitamento do IFC do host, validação de tamanho e cache LRU de 64 MB |
 | `section.js` | Matemática do corte e montagem das polilinhas |
 | `depth.js` | Projeção de arestas e contornos na faixa de profundidade |
+| `hidden.js` | Separa linhas visíveis e ocultas (camadas `_VISTA` e `_OCULTA`) |
 | `drawing.js` | Hachuras a 45° e eixos IFC (`IfcGrid`) |
 | `dxf.js` | Gerador do arquivo DXF |
 | `trimble-job.js` | Exportação da configuração do corte para o Corte DXF Local |
@@ -119,6 +138,7 @@ Com o servidor local rodando, abra no navegador:
 - `test/teste.html` — corte completo do IFC de exemplo.
 - `test/profundidade.html` — geometria da vista, limites de profundidade, sentido e projeção;
 - `test/profundidade-ifc.html` — corte e vista com IFC real, seleção e DXF, com comparação visual.
+- `node test/hidden.mjs` — linhas ocultas: cobertura por faces, tampa do corte, vazios, mm e m, camada tracejada no DXF e `cutModel` com modelo simulado;
 - `test/lote.html` — vários IFCs, cache, cancelamento e falhas, com o Trimble simulado;
 - `test/pontos-dxf.html` — pontos marcados no DXF (com e sem alinhamento, em mm e m, nomes do Coordenadas CSV);
 - `test/coordenadas.html` — CSV, nomes e desenho dos pontos do Coordenadas CSV.

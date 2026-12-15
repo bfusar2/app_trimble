@@ -13,6 +13,12 @@ const KNOWN_COLORS = {
 };
 const FALLBACK = [10, 50, 90, 130, 170, 210, 250, 20, 60, 100, 140, 180, 220];
 
+// Camadas da vista em profundidade: _VISTA (linhas visíveis) e _OCULTA (atrás de outras peças, tracejada).
+const isOcult = (name) => name.toUpperCase().endsWith("_OCULTA");
+const isView = (name) => name.toUpperCase().endsWith("_VISTA");
+// Quanto menor, mais cedo no arquivo e mais ao fundo no CAD: oculta, vista, corte.
+const drawRank = (name) => (isOcult(name) ? 0 : isView(name) ? 1 : 2);
+
 const safeLayer = (name) => String(name).replace(/[<>/\\":;?*|=,]/g, "_").slice(0, 255) || "0";
 const CHUNK_CHARS = 64 * 1024;
 
@@ -126,27 +132,31 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
   // TABLES (camadas)
   const names = [...layers.keys()].map(safeLayer);
   g(0, "SECTION"); g(2, "TABLES");
-  g(0, "TABLE"); g(2, "LTYPE"); g(70, 1);
+  // Tracejado de desenho técnico para linhas ocultas: traço de 200 mm e vão de 100 mm no desenho
+  // (0,2 m e 0,1 m com DXF em metros), ou seja, 2 mm e 1 mm no papel em escala 1:100.
+  const unit = units === "m" ? 0.001 : 1;
+  g(0, "TABLE"); g(2, "LTYPE"); g(70, 2);
   g(0, "LTYPE"); g(2, "CONTINUOUS"); g(70, 0); g(3, "Solid line"); g(72, 65); g(73, 0); g(40, 0);
+  g(0, "LTYPE"); g(2, "HIDDEN"); g(70, 0); g(3, "Hidden __ __ __"); g(72, 65); g(73, 2);
+  g(40, num(300 * unit)); g(49, num(200 * unit)); g(49, num(-100 * unit));
   g(0, "ENDTAB");
   g(0, "TABLE"); g(2, "LAYER"); g(70, names.length + 1);
   const layerDef = (name, color) => {
-    g(0, "LAYER"); g(2, name); g(70, 0); g(62, color); g(6, "CONTINUOUS");
+    g(0, "LAYER"); g(2, name); g(70, 0); g(62, color); g(6, isOcult(name) ? "HIDDEN" : "CONTINUOUS");
   };
   layerDef("0", 7);
   names.forEach((name, i) => {
     const base = name.toUpperCase();
-    layerDef(name, base.endsWith("_VISTA") ? 8 : KNOWN_COLORS[base] ?? FALLBACK[i % FALLBACK.length]);
+    layerDef(name, base.endsWith("_VISTA") || base.endsWith("_OCULTA") ? 8 : KNOWN_COLORS[base] ?? FALLBACK[i % FALLBACK.length]);
   });
   g(0, "ENDTAB");
   g(0, "ENDSEC");
 
   // ENTITIES
   g(0, "SECTION"); g(2, "ENTITIES");
-  // Camadas _VISTA primeiro: o CAD desenha na ordem do arquivo, então o corte
+  // Camadas _OCULTA e _VISTA primeiro: o CAD desenha na ordem do arquivo, então o corte
   // (colorido) fica por cima das linhas de vista (cinza) que coincidem com ele.
-  const ordered = [...layers].sort((a, b) => a[0].toUpperCase().endsWith("_VISTA") === b[0].toUpperCase().endsWith("_VISTA")
-    ? 0 : a[0].toUpperCase().endsWith("_VISTA") ? -1 : 1);
+  const ordered = [...layers].sort((a, b) => drawRank(a[0]) - drawRank(b[0]));
 
   for (const [rawName, layerData] of ordered) {
     const layer = safeLayer(rawName);

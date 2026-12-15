@@ -47,7 +47,7 @@ self.onmessage = async ({ data: { id, method, args } }) => {
       const cut = cutModel(model, plane, { ...options, onProgress: emitProgress });
       const layers = new Map();
       const tolerance = .0005 * options.scale;
-      emitProgress({ phase: "chain", types: cut.segmentsByType.size + cut.viewSegmentsByType.size });
+      emitProgress({ phase: "chain", types: cut.segmentsByType.size + cut.viewSegmentsByType.size + cut.hiddenSegmentsByType.size });
       for (const [type, segments] of cut.segmentsByType) {
         layers.set(type, packPolylines(chainSegments(segments, tolerance), transfer));
         cut.segmentsByType.delete(type);
@@ -55,6 +55,10 @@ self.onmessage = async ({ data: { id, method, args } }) => {
       for (const [type, segments] of cut.viewSegmentsByType) {
         layers.set(`${type}_VISTA`, packPolylines(chainSegments(segments, tolerance), transfer));
         cut.viewSegmentsByType.delete(type);
+      }
+      for (const [type, segments] of cut.hiddenSegmentsByType) {
+        layers.set(`${type}_OCULTA`, packPolylines(chainSegments(segments, tolerance), transfer));
+        cut.hiddenSegmentsByType.delete(type);
       }
       if (cut.gridLines.length) layers.set("EIXOS", packPolylines(cut.gridLines, transfer));
       if (cut.hatchLines.length) layers.set("HACHURA", packPolylines(cut.hatchLines, transfer));

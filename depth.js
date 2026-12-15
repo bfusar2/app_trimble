@@ -1,6 +1,8 @@
 // Vista ortogonal dentro de uma faixa de profundidade, em metros.
-// Extrai arestas, silhuetas e contornos nos limites; não remove linhas ocultas
-// por outras faces/objetos. Diagonais entre triângulos coplanares são omitidas.
+// Extrai arestas, silhuetas e contornos nos limites. Esta etapa não remove linhas
+// ocultas: com `raw: true` devolve cada segmento com a profundidade das pontas, para
+// hidden.js separar o que está visível do que está atrás de outras faces.
+// Diagonais entre triângulos coplanares são omitidas.
 
 const EPS = 1e-7;
 const WELD = 1e-5; // m (0,01 mm): tolerância para considerar dois vértices o mesmo ponto
@@ -19,8 +21,10 @@ function nextPow2(n) {
  * depth: metros; direction: -1 ou 1; scale: 1000 para DXF em mm, 1 para m.
  * Acrescenta [u1,v1,u2,v2,...] em out e retorna o número de segmentos.
  * Profundidade zero não acrescenta vista: o corte original permanece separado.
+ * raw: em vez de [u1,v1,u2,v2] unidos por reta, acrescenta [u1,v1,d1,u2,v2,d2] sem unir
+ * trechos colineares; coordenadas e profundidade já multiplicadas por scale.
  */
-export function projectMeshDepth(positions, indices, plane, { depth = 0, direction = -1, scale = 1000 } = {}, out = []) {
+export function projectMeshDepth(positions, indices, plane, { depth = 0, direction = -1, scale = 1000, raw = false } = {}, out = []) {
   if (!Number.isFinite(depth) || depth < 0) throw new Error("Profundidade deve ser um número maior ou igual a zero.");
   if (direction !== -1 && direction !== 1) throw new Error("Sentido da profundidade inválido.");
   if (!Number.isFinite(scale) || scale <= 0) throw new Error("Escala da vista inválida.");
@@ -250,11 +254,19 @@ export function projectMeshDepth(positions, indices, plane, { depth = 0, directi
     if (Math.hypot(pau - pbu, pav - pbv) <= EPS) return;
     const kax = Math.round(pau / EPS), kay = Math.round(pav / EPS);
     const kbx = Math.round(pbu / EPS), kby = Math.round(pbv / EPS);
-    const ka = `${kax},${kay}`, kb = `${kbx},${kby}`;
+    let ka = `${kax},${kay}`, kb = `${kbx},${kby}`;
+    let pad = 0, pbd = 0;
+    if (raw) {
+      // Arestas de alturas diferentes que se sobrepõem na projeção são segmentos distintos.
+      pad = direction * ((ax - px0) * nx0 + (ay - py0) * ny0 + (az - pz0) * nz0);
+      pbd = direction * ((bx - px0) * nx0 + (by - py0) * ny0 + (bz - pz0) * nz0);
+      ka += `,${Math.round(pad / WELD)}`; kb += `,${Math.round(pbd / WELD)}`;
+    }
     const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
     if (seen.has(key)) return;
     seen.add(key);
-    projected.push(pau, pav, pbu, pbv);
+    if (raw) projected.push(pau, pav, pad, pbu, pbv, pbd);
+    else projected.push(pau, pav, pbu, pbv);
   };
 
   const clipEdge = (a, b) => {
@@ -330,6 +342,16 @@ export function projectMeshDepth(positions, indices, plane, { depth = 0, directi
       }
       if (pCount === 2) emitCoords(q0x, q0y, q0z, q1x, q1y, q1z);
     }
+  }
+
+  if (raw) {
+    for (let i = 0; i < projected.length; i += 6) {
+      out.push(
+        (projected[i] + ox) * scale, (projected[i + 1] + oy) * scale, projected[i + 2] * scale,
+        (projected[i + 3] + ox) * scale, (projected[i + 4] + oy) * scale, projected[i + 5] * scale,
+      );
+    }
+    return projected.length / 6;
   }
 
   // 7) Une intervalos colineares para não duplicar contornos das duas bordas da faixa.

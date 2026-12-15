@@ -602,6 +602,7 @@ async function generate() {
       units: $("opt-units").value, depth: Number($("opt-depth").value),
       direction: $("opt-depth-reverse").checked ? 1 : -1,
       grid: $("opt-grid").checked, hatching: $("opt-hatch").checked,
+      hiddenLines: $("opt-hidden").checked,
     };
     const includePoints = EMBEDDED && $("opt-points").checked;
     if (!$("opt-depth").value.trim() || !Number.isFinite(opts.depth) || opts.depth < 0) {
@@ -707,6 +708,8 @@ async function generate() {
             setProgressText(`${prefix} — processando malhas (${info.meshes} malhas, ${info.elements} elementos, ${sec}s)…`);
           } else if (info.phase === "hatch") {
             setProgressText(`${prefix} — gerando hachura (${info.pieces} peças, ${sec}s)…`);
+          } else if (info.phase === "hidden") {
+            setProgressText(`${prefix} — separando linhas ocultas (${info.done}/${info.total || "?"} linhas, ${sec}s)…`);
           } else if (info.phase === "chain") {
             setProgressText(`${prefix} — montando polilinhas (${info.types} camada(s), ${sec}s)…`);
           }
