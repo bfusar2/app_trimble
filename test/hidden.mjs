@@ -142,6 +142,13 @@ function run(meshes, { caps = [], scale = 1, depth = DEPTH } = {}) {
   const e = dxf.indexOf("SECTION\r\n2\r\nENTITIES");
   const at = (n) => dxf.indexOf(`\r\n${n}\r\n`, e);
   check("Ordem no arquivo: oculta, vista, corte", at("IFCWALL_OCULTA") < at("IFCWALL_VISTA") && at("IFCWALL_VISTA") < at("IFCWALL"));
+  const poly = buildDxf(new Map([
+    ["IFCWALL_OCULTA", [{ points: [[0, 0], [1, 0], [1, 1]], closed: false }]],
+    ["IFCWALL_VISTA", [{ points: [[0, 0], [1, 0], [1, 1]], closed: true }]],
+  ]), { units: "mm" });
+  check("Polilinha oculta com tracejado contínuo nos vértices (70 = 128); vista sem o bit",
+    /POLYLINE\r\n8\r\nIFCWALL_OCULTA\r\n66\r\n1\r\n10\r\n0\r\n20\r\n0\r\n30\r\n0\r\n70\r\n128\r\n/.test(poly) &&
+    /POLYLINE\r\n8\r\nIFCWALL_VISTA\r\n66\r\n1\r\n10\r\n0\r\n20\r\n0\r\n30\r\n0\r\n70\r\n1\r\n/.test(poly));
   check("DXF em metros usa tracejado em metros", /49\r\n0\.2\r\n49\r\n-0\.1\r\n/.test(buildDxf(layers, { units: "m" })));
 }
 

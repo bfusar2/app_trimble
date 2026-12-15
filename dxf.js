@@ -160,6 +160,9 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
 
   for (const [rawName, layerData] of ordered) {
     const layer = safeLayer(rawName);
+    // Bit 128: o tracejado segue contínuo pelos vértices. Sem ele, cada trecho curto de uma
+    // polilinha (círculos tesselados, por exemplo) recomeça o padrão e parece linha cheia.
+    const plineGen = isOcult(rawName) ? 128 : 0;
     const parts = [];
     forEachLayerPart(layerData, (part) => parts.push(part));
     for (const part of parts) {
@@ -177,7 +180,7 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
               g(10, num(coords[b])); g(20, num(coords[b + 1])); g(30, 0);
               g(11, num(coords[b + 2])); g(21, num(coords[b + 3])); g(31, 0);
             } else {
-              g(0, "POLYLINE"); g(8, layer); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, closed[i] ? 1 : 0);
+              g(0, "POLYLINE"); g(8, layer); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, (closed[i] ? 1 : 0) | plineGen);
               for (let p = start; p < end; p++) {
                 g(0, "VERTEX"); g(8, layer); g(10, num(coords[2 * p])); g(20, num(coords[2 * p + 1])); g(30, 0);
               }
@@ -202,7 +205,7 @@ function* generateDxfChunks(layers, { units = "mm", onEntity = null } = {}) {
               g(10, num(points[0][0])); g(20, num(points[0][1])); g(30, 0);
               g(11, num(points[1][0])); g(21, num(points[1][1])); g(31, 0);
             } else {
-              g(0, "POLYLINE"); g(8, layer); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, closed ? 1 : 0);
+              g(0, "POLYLINE"); g(8, layer); g(66, 1); g(10, 0); g(20, 0); g(30, 0); g(70, (closed ? 1 : 0) | plineGen);
               for (const [x, y] of points) {
                 g(0, "VERTEX"); g(8, layer); g(10, num(x)); g(20, num(y)); g(30, 0);
               }
