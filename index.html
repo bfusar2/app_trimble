@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Corte DXF</title>
   <link rel="icon" href="icon.svg" />
-  <link rel="stylesheet" href="style.css?v=9" />
+  <link rel="stylesheet" href="style.css?v=10" />
   <!-- Workspace API oficial da Trimble (ponte entre o iframe e o Trimble Connect) -->
   <script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
 </head>
@@ -57,19 +57,14 @@
       <label class="inline" for="opt-depth">Profundidade da vista (m)</label>
       <input id="opt-depth" class="depth-input" type="number" min="0" step="any" value="5" inputmode="decimal" aria-describedby="depth-help" />
       <label class="check"><input id="opt-depth-reverse" type="checkbox" /> Inverter sentido da profundidade</label>
-      <p id="depth-help" class="hint">Inclui os contornos dos elementos entre o plano da tesoura e a profundidade informada. Inverta o sentido para usar o outro lado. Use 0 para gerar somente a linha de corte.</p>
-      <label class="check"><input id="opt-hidden" type="checkbox" checked /> Linhas ocultas tracejadas (camadas _OCULTA)</label>
-      <p class="hint">No DXF, as camadas com final _VISTA contêm as linhas visíveis da projeção em profundidade. Com a opção acima, o que está atrás de outras peças ou do material cortado vai para camadas com final _OCULTA, em linha tracejada, como no desenho técnico. Cada IFC é analisado sozinho: um IFC não esconde linhas de outro. Desmarcada, todas as linhas ficam em _VISTA.</p>
+      <p id="depth-help" class="hint">Contornos dos elementos atrás da tesoura (camadas _VISTA). Use 0 para máxima performance (somente a linha de corte).</p>
       <label class="check"><input id="opt-grid" type="checkbox" checked /> Incluir eixos IFC (grid)</label>
       <label class="check"><input id="opt-hatch" type="checkbox" checked /> Hachurar peças cortadas</label>
-      <label class="check"><input id="opt-hatch-native" type="checkbox" checked /> Hachura do CAD (ANSI31, gera DXF 2000)</label>
-      <p class="hint">Com a opção marcada, cada peça cortada vira um objeto HATCH da camada HACHURA, que pode ser editado no AutoCAD. O arquivo inteiro sai em DXF 2000 em vez de R12. Desmarque para usar linhas soltas no DXF R12, aceito por programas mais antigos.</p>
       <label class="check"><input id="opt-selected" type="checkbox" /> Só objetos selecionados</label>
       <label class="check"><input id="opt-mirror" type="checkbox" /> Espelhar horizontalmente</label>
-      <div id="points-option">
-        <label class="check"><input id="opt-points" type="checkbox" checked /> Incluir pontos marcados (P1, P2…)</label>
-        <p class="hint">Os pontos de Medir → Ponto e do app Coordenadas CSV entram na camada PONTOS (marca e nome)
-          e na PONTOS_COORD (coordenadas do Trimble), projetados no plano do corte. Ainda não entram no Corte DXF Local.</p>
+      <div id="points-option" hidden>
+        <label class="check"><input id="opt-points" type="checkbox" checked /> Incluir pontos do Coordenadas CSV (P1, P2…)</label>
+        <p class="hint">Entram nas camadas PONTOS e PONTOS_COORD, projetados no plano do corte.</p>
       </div>
       <label class="inline">Unidade do DXF
         <select id="opt-units">
@@ -84,6 +79,10 @@
     <button id="btn-clear-cache" class="secondary small">Limpar cache de IFCs</button>
     <p class="hint">Cache da sessão de até 64 MB. Arquivos são processados um por vez. IFCs acima de 1 GB ou com falha são ignorados; o DXF é gerado com os demais.</p>
     <p id="progress" class="hint" role="status" aria-live="polite"></p>
+    <div id="slow-hint" class="hint" role="status" aria-live="polite" hidden>
+      <p><strong>Está demorando mais que o normal.</strong> Para acelerar, você pode cancelar e usar <em>Profundidade 0</em> (só linha de corte), marcar <em>Só objetos selecionados</em> ou exportar para o <em>Corte DXF Local</em>.</p>
+      <button id="btn-fast-mode" class="secondary small">Cancelar e usar modo rápido (profundidade 0)</button>
+    </div>
     <p id="download"></p>
     <details id="local-processing">
       <summary>IFCs grandes: processar no computador</summary>
@@ -112,6 +111,6 @@
   </details>
 
   <!-- Ao publicar uma versão nova, aumente o número abaixo -->
-  <script type="module" src="app.js?v=16"></script>
+  <script type="module" src="app.js?v=17"></script>
 </body>
 </html>

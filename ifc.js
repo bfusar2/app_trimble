@@ -3,9 +3,8 @@
 // Aqui tudo é convertido para o padrão IFC/Trimble: metros, eixo Z para cima.
 
 const V = new URL(import.meta.url).search;
-const [{ sliceMesh, chainSegments }, { canonGuid }, { projectMeshDepth }, { hatch, hatchBoundaries, gridLines }, { createOcclusionScene }] = await Promise.all([
+const [{ sliceMesh, chainSegments }, { canonGuid }, { projectMeshDepth }, { hatch, hatchBoundaries, gridLines }] = await Promise.all([
   import(`./section.js${V}`), import(`./guid.js${V}`), import(`./depth.js${V}`), import(`./drawing.js${V}`),
-  import(`./hidden.js${V}`),
 ]);
 
 const WEB_IFC_VERSION = "0.0.66";
@@ -183,17 +182,13 @@ export function sampleBoxes(model, limit = 40, { onProgress = null } = {}) {
  * Retorna segmentos do plano e da vista em profundidade, separados por tipo IFC.
  * depth em metros; direction = -1 ou 1 indica o lado da normal do plano.
  * filterGuids: Set opcional de GUIDs na forma canônica (canonGuid) — corta só esses elementos.
- * hiddenLines: separa a vista em visível (viewSegmentsByType) e oculta por outras faces ou
- * por peças cortadas (hiddenSegmentsByType). Só considera os elementos lidos neste modelo.
  */
-export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth = 0, direction = -1, grid = false, hatching = false, hatchNative = false, hiddenLines = false, onProgress = null } = {}) {
+export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth = 0, direction = -1, grid = false, hatching = false, hatchNative = false, onProgress = null } = {}) {
   if (!Number.isFinite(depth) || depth < 0) throw new Error("Informe uma profundidade válida, maior ou igual a zero.");
   if (direction !== -1 && direction !== 1) throw new Error("Sentido da profundidade inválido.");
   const result = new Map();
   const views = new Map(), pieces = new Map();
   const elements = new Set(), sectionElements = new Set(), viewElements = new Set();
-  const occlusion = hiddenLines && depth > 0 ? createOcclusionScene(plane, { depth, direction, scale }) : null;
-  const caps = occlusion ? new Map() : null; // expressID -> segmentos do corte da peça
   const selected = filterGuids ? model.productIds().filter(id => {
     const code = model.api.GetLineType(model.modelID, id);
     if (!model.api.IsIfcElement(code) || SKIP_TYPES.has(model.typeOf(id))) return false;
@@ -232,34 +227,17 @@ export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth
         if (!pieces.has(expressID)) pieces.set(expressID, []);
         for (let i=start; i<result.get(type).length; i++) pieces.get(expressID).push(result.get(type)[i]);
       }
-      if (caps) {
-        if (!caps.has(expressID)) caps.set(expressID, []);
-        const segs = caps.get(expressID), all = result.get(type);
-        for (let i = start; i < all.length; i++) segs.push(all[i]);
-      }
     }
     if (inView) {
       if (!views.has(type)) views.set(type, []);
-      if (projectMeshDepth(positions, index, plane, { depth, direction, scale, raw: !!occlusion }, views.get(type)) > 0) {
+      if (projectMeshDepth(positions, index, plane, { depth, direction, scale }, views.get(type)) > 0) {
         elements.add(expressID);
         viewElements.add(expressID);
       }
     }
-    // Qualquer malha na faixa pode cobrir as arestas de outra, mesmo sem arestas próprias a mostrar.
-    if (occlusion && (inView || crossesSection)) occlusion.addMesh(positions, index);
   }, selected);
   for (const [k, v] of result) if (!v.length) result.delete(k);
   for (const [k, v] of views) if (!v.length) views.delete(k);
-  let hiddenViews = new Map();
-  if (occlusion) {
-    for (const segs of caps.values()) occlusion.addCap(chainSegments(segs, .0005 * scale));
-    caps.clear();
-    onProgress?.({ phase: "hidden", done: 0, total: 0, triangles: occlusion.triangleCount });
-    const resolved = occlusion.resolve(views, { onProgress });
-    views.clear();
-    for (const [type, segs] of resolved.visibleByType) if (segs.length) views.set(type, segs);
-    for (const [type, segs] of resolved.hiddenByType) if (segs.length) hiddenViews.set(type, segs);
-  }
   if (hatching && pieces.size && onProgress) onProgress({ phase: "hatch", pieces: pieces.size });
   // hatchNative: um contorno por peça para o HATCH do CAD, em vez de linhas a 45°.
   const hatchLines = hatchNative ? [] : [...pieces.values()].flatMap(segs => hatch(chainSegments(segs, .0005*scale), .1*scale));
@@ -269,7 +247,7 @@ export function cutModel(model, plane, { scale = 1000, filterGuids = null, depth
   return {
     gridLines: grid ? gridLines(model, plane, scale, filterGuids && (id => filterGuids.has(canonGuid(model.guidOf(id))))) : [],
     hatchLines, hatchPieces,
-    segmentsByType: result, viewSegmentsByType: views, hiddenSegmentsByType: hiddenViews, elementCount: elements.size,
+    segmentsByType: result, viewSegmentsByType: views, elementCount: elements.size,
     sectionElementCount: sectionElements.size, viewElementCount: viewElements.size,
   };
 }

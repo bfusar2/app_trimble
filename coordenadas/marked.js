@@ -10,12 +10,20 @@ export const SAME_POINT_M = 0.002; // posições a menos de 2 mm são o mesmo po
 
 /** Chave da sessão: [{ id, name, desc, x, y, z, … }] por projeto. */
 export const sessionKey = projectId => `coordcsv:${projectId || "sem-projeto"}`;
+export const activeSessionKey = projectId => `coordcsv:active:${projectId || "sem-projeto"}`;
+export const COORD_CHANNEL = "coordcsv:status";
 
 export function loadSavedPoints(projectId) {
   try {
     const list = JSON.parse(sessionStorage.getItem(sessionKey(projectId)) || "[]");
     return new Map(list.map(item => [item.id, item]));
   } catch { return new Map(); }
+}
+
+export function hasCoordsAppSession(projectId) {
+  try {
+    return sessionStorage.getItem(activeSessionKey(projectId)) === "1" || loadSavedPoints(projectId).size > 0;
+  } catch { return false; }
 }
 
 const byId = (a, b) => (a.id > b.id) - (a.id < b.id);

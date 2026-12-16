@@ -15,7 +15,7 @@ const [
   { fitAlignment, alignPlane },
   { expandIfcGuid, canonGuid },
   { buildTrimbleJob },
-  { readMarkedPoints, markedPointLayers },
+  { readMarkedPoints, markedPointLayers, COORD_CHANNEL, hasCoordsAppSession },
 ] = await Promise.all([
   import(`./ifc-client.js${V}`),
   import(`./model-source.js${V}`),
@@ -30,6 +30,8 @@ const [
 
 // Erro médio máximo aceito no alinhamento (m). Acima disso o corte não é exportado.
 const MAX_ALIGN_ERROR_M = 0.1;
+// Tempo (ms) após o qual mostramos dica de performance / modo rápido.
+const SLOW_HINT_MS = 20000;
 
 const $ = (id) => document.getElementById(id);
 const EMBEDDED = window.parent !== window;
@@ -47,6 +49,8 @@ let savedCamera = null;
 let viewAlignment = null;
 let currentBatchPrefix = "";
 let loggedModelKeys = false;
+let coordsAppOpen = false;
+let coordsChannel = null;
 const modelChoices = new Map();
 const source = createModelSource({
   getLoadedModel: id => API.viewer.getLoadedModel(id),
@@ -86,6 +90,30 @@ const isMemoryOrReaderLimitError = (msg) =>
 const nextFrame = () => new Promise((r) => setTimeout(r, 30)); // deixa a tela atualizar
 const vec = (p) => (Array.isArray(p) ? p : [p.x, p.y, p.z]);
 
+function updatePointsOption() {
+  const el = $("points-option");
+  if (!el) return;
+  const available = EMBEDDED && (coordsAppOpen || hasCoordsAppSession(project?.id));
+  el.hidden = !available;
+}
+
+function setupCoordsPresence() {
+  updatePointsOption();
+  window.addEventListener("focus", updatePointsOption);
+  document.addEventListener("visibilitychange", updatePointsOption);
+  if (typeof BroadcastChannel === "undefined") return;
+  try {
+    coordsChannel = new BroadcastChannel(COORD_CHANNEL);
+    coordsChannel.onmessage = ({ data }) => {
+      if ((data?.projectId ?? null) !== (project?.id ?? null)) return;
+      if (data.type === "active") coordsAppOpen = true;
+      else if (data.type === "closed") coordsAppOpen = false;
+      updatePointsOption();
+    };
+    coordsChannel.postMessage({ type: "ping", projectId: project?.id ?? null });
+  } catch {}
+}
+
 // ---------------- conexão ----------------
 
 async function init() {
@@ -99,6 +127,15 @@ async function init() {
   $("btn-cancel").onclick = () => {
     generation?.controller.abort();
     generation?.session?.close(new DOMException("Geração cancelada.", "AbortError"));
+  };
+  $("btn-fast-mode").onclick = () => {
+    if (generation) {
+      generation.fastModeRequested = true;
+      generation.controller.abort();
+      generation.session?.close(new DOMException("Geração cancelada.", "AbortError"));
+    }
+    $("opt-depth").value = "0";
+    $("slow-hint").hidden = true;
   };
   $("btn-clear-cache").onclick = () => { source.clear(); progress("Cache de IFCs limpo."); };
   $("btn-models-all").onclick = () => selectModels(true);
@@ -147,6 +184,7 @@ async function init() {
   } catch (err) {
     log("Erro em getCurrentProject", String(err));
   }
+  setupCoordsPresence();
   await refresh();
 }
 
@@ -160,6 +198,7 @@ function onEvent(event, args) {
 async function refresh() {
   if (!API) return;
   if (generation) { generation.refreshPending = true; return; }
+  updatePointsOption();
   let nextPlanes = [], nextModels = [];
   try {
     nextPlanes = (await API.viewer.getSectionPlanes()) || [];
@@ -594,20 +633,29 @@ async function generate() {
   $("skipped-files").replaceChildren();
   $("warnings").hidden = true;
   $("local-hint").hidden = true;
+  $("slow-hint").hidden = true;
   if (downloadUrl) { URL.revokeObjectURL(downloadUrl); downloadUrl = null; }
   let currentFile = "", stage = "opções";
+  let slowTimer = null;
   try {
     const opts = {
       onlySelected: $("opt-selected").checked, mirror: $("opt-mirror").checked,
       units: $("opt-units").value, depth: Number($("opt-depth").value),
       direction: $("opt-depth-reverse").checked ? 1 : -1,
       grid: $("opt-grid").checked, hatching: $("opt-hatch").checked,
-      hiddenLines: $("opt-hidden").checked, hatchNative: $("opt-hatch-native").checked,
+      hatchNative: $("opt-hatch").checked,
     };
-    const includePoints = EMBEDDED && $("opt-points").checked;
+    updatePointsOption();
+    const includePoints = EMBEDDED && !$("points-option").hidden && $("opt-points").checked;
     if (!$("opt-depth").value.trim() || !Number.isFinite(opts.depth) || opts.depth < 0) {
       throw new Error("Informe uma profundidade em metros, maior ou igual a zero.");
     }
+    slowTimer = setTimeout(() => {
+      if (!generation || signal.aborted) return;
+      $("slow-hint").hidden = false;
+      $("btn-fast-mode").hidden = !(opts.depth > 0);
+      $("btn-fast-mode").disabled = false;
+    }, SLOW_HINT_MS);
     log("Profundidade da vista", { metros: opts.depth, sentido: opts.direction });
     const scale = opts.units === "m" ? 1 : 1000;
     const file = $("file").files?.[0];
@@ -708,8 +756,6 @@ async function generate() {
             setProgressText(`${prefix} — processando malhas (${info.meshes} malhas, ${info.elements} elementos, ${sec}s)…`);
           } else if (info.phase === "hatch") {
             setProgressText(`${prefix} — gerando hachura (${info.pieces} peças, ${sec}s)…`);
-          } else if (info.phase === "hidden") {
-            setProgressText(`${prefix} — separando linhas ocultas (${info.done}/${info.total || "?"} linhas, ${sec}s)…`);
           } else if (info.phase === "chain") {
             setProgressText(`${prefix} — montando polilinhas (${info.types} camada(s), ${sec}s)…`);
           }
@@ -846,7 +892,12 @@ async function generate() {
       (skipped.length ? ` DXF parcial: ${skipped.length} IFC(s) ignorado(s), listados abaixo.` : "") +
       (unverified ? " Atenção: alinhamento não verificado, confira as coordenadas no CAD." : ""));
   } catch (err) {
-    if (signal.aborted) { progress("Geração cancelada."); return; }
+    if (signal.aborted) {
+      progress(run.fastModeRequested
+        ? "Modo rápido ativado (profundidade 0). Clique em Gerar DXF para gerar somente a linha de corte."
+        : "Geração cancelada.");
+      return;
+    }
     const detail = err?.message || String(err);
     log("Detalhes da falha", { arquivo: currentFile, etapa: stage, mensagem: detail,
       elemento: err.ifcContext, stack: err.stack });
@@ -862,6 +913,8 @@ async function generate() {
       ? ` Elemento #${err.ifcContext.expressID}${err.ifcContext.type ? ' (' + err.ifcContext.type + ')' : ''}.` : "";
     throw new Error(`${currentFile ? 'Arquivo “' + currentFile + '” — ' : ''}${stage}: ${explanation}${element} Use “Baixar Log” para obter os detalhes completos.`);
   } finally {
+    if (slowTimer) clearTimeout(slowTimer);
+    $("slow-hint").hidden = true;
     currentBatchPrefix = "";
     run.session?.close();
     controls.forEach((control, index) => { control.disabled = disabled[index]; });

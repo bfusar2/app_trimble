@@ -8,7 +8,7 @@
 const V = new URL(import.meta.url).search;
 const [
   { buildCsv, parseCsv, parseNumber, midpoint, distance, lineIntersection, nextPointNumber, csvFileName },
-  { MM, SAME_POINT_M, sessionKey: keyFor, loadSavedPoints },
+  { MM, SAME_POINT_M, sessionKey: keyFor, activeSessionKey, COORD_CHANNEL, loadSavedPoints },
   { fromBasePoint, fitControlPoints, toGlobal, toLocal, looksGlobal },
 ] = await Promise.all([import(`./points.js${V}`), import(`./marked.js${V}`), import(`./geo.js${V}`)]);
 
@@ -105,6 +105,10 @@ function savePrefs() {
 }
 
 const sessionKey = () => keyFor(project?.id);
+let statusChannel = null;
+function notifyCoordsStatus(type) {
+  try { statusChannel?.postMessage({ type, projectId: project?.id ?? null, count: points.size }); } catch {}
+}
 
 // Guarda nomes e descrições para reabrir o painel sem perder a numeração.
 // O Corte DXF lê estes dados (coordenadas/marked.js) para usar os mesmos nomes.
@@ -115,6 +119,7 @@ function saveSession() {
       x: p.x, y: p.y, z: p.z, labelId: p.labelId, labelText: p.labelText,
     }))));
   } catch { /* sem armazenamento */ }
+  notifyCoordsStatus("updated");
 }
 
 function takeRestored(id, pos) {
@@ -782,6 +787,22 @@ async function init() {
   } catch (err) {
     log("Erro em getCurrentProject", String(err));
   }
+  try {
+    sessionStorage.setItem(activeSessionKey(project?.id), "1");
+    if (typeof BroadcastChannel !== "undefined") {
+      statusChannel = new BroadcastChannel(COORD_CHANNEL);
+      statusChannel.onmessage = ({ data }) => {
+        if (data?.type === "ping" && (data.projectId ?? null) === (project?.id ?? null)) notifyCoordsStatus("active");
+      };
+      notifyCoordsStatus("active");
+    }
+    const markClosed = () => {
+      try { sessionStorage.removeItem(activeSessionKey(project?.id)); } catch {}
+      notifyCoordsStatus("closed");
+    };
+    window.addEventListener("pagehide", markClosed);
+    window.addEventListener("beforeunload", markClosed);
+  } catch {}
   if (!API.markup?.getSinglePointMarkups) {
     setStatus("Sem suporte", "error");
     progress("Erro: esta versão do Trimble Connect não oferece as marcações de ponto pela API.");
